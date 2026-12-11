@@ -1,0 +1,27 @@
+namespace: "base"
+
+// Имена согласованы с chunk_eval_ores и ORE_BINDINGS в chunk_generation/Data.odin
+entries: {
+    // 5 активных руд в chunk_eval_ores
+    coal_ore:     { category: "ore", physics: { tags_add: ["flammable"], hardness: 2.6, density: 1800 }, render: { color: [48, 48, 52] } }
+    iron_ore:     { category: "ore", physics: { hardness: 3.6, density: 3600 }, render: { color: [152, 114, 98] } }
+    copper_ore:   { category: "ore", physics: { hardness: 3.2, density: 3400 }, render: { color: [184, 112, 74] } }
+    gold_ore:     { category: "ore", physics: { hardness: 3.8, density: 4200 }, render: { color: [212, 184, 62] } }
+    sulfur_ore:   { category: "ore", physics: { tags_add: ["flammable"], hardness: 2.2, density: 2300 }, render: { color: [210, 200, 64] } }
+
+    // Остальные привязки из ORE_BINDINGS
+    tin_ore:      { category: "ore", physics: { hardness: 3.2, density: 3500 }, render: { color: [148, 152, 158] } }
+    lead_ore:     { category: "ore", physics: { hardness: 3.4, density: 4400 }, render: { color: [96, 102, 118] } }
+    silver_ore:   { category: "ore", physics: { hardness: 3.6, density: 3900 }, render: { color: [200, 208, 218] } }
+    zinc_ore:     { category: "ore", physics: { hardness: 3.4, density: 3400 }, render: { color: [164, 174, 168] } }
+    nickel_ore:   { category: "ore", physics: { hardness: 4.0, density: 3800 }, render: { color: [142, 154, 132] } }
+    bauxite_ore:  { category: "ore", physics: { hardness: 2.8, density: 2600 }, render: { color: [178, 92, 68] } }
+    uranium_ore:  { category: "ore", physics: { tags_add: ["light_source"], hardness: 4.6, density: 4600 }, light: { emit: 3 }, render: { color: [76, 178, 72] } }
+    salt_ore:     { category: "ore", physics: { hardness: 2.0, density: 2160 }, render: { color: [232, 228, 224] } }
+    titanium_ore: { category: "ore", physics: { hardness: 4.8, density: 3700 }, render: { color: [120, 124, 138] } }
+    platinum_ore: { category: "ore", physics: { hardness: 5.0, density: 4800 }, render: { color: [192, 206, 216] } }
+    diamond_ore:  { category: "ore", physics: { hardness: 6.0, density: 3200 }, render: { color: [108, 212, 224] } }
+    lithium_ore:  { category: "ore", physics: { hardness: 3.6, density: 2700 }, render: { color: [198, 164, 186] } }
+    tungsten_ore: { category: "ore", physics: { hardness: 5.5, density: 4900 }, render: { color: [78, 76, 84] } }
+    quartz_ore:   { category: "ore", physics: { hardness: 3.4, density: 2650 }, render: { color: [236, 232, 230] } }
+}

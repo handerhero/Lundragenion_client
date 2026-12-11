@@ -1,0 +1,51 @@
+namespace: "base"
+
+entries: {
+    // Точечные цвета для базовых блоков ядра (patch: true, так как они уже созданы в коде)
+    stone: { patch: true, render: { color: [128, 128, 132] } }
+    dirt:  { patch: true, render: { color: [124, 88, 56] } }
+    grass: { patch: true, render: { color: [84, 152, 62] } }
+    sand:  { patch: true, render: { color: [222, 206, 152] } }
+    snow:  { patch: true, render: { color: [244, 248, 255] } }
+    water: { patch: true, render: { color: [46, 118, 214], alpha: 180 } }
+
+    // Поверхностные породы и лёд (используется при t < -1.5 °C)
+    ice: {
+        category: "ice"
+        physics:  { hardness: 0.5, density: 920, friction: 0.05 }
+        light:    { block: 2 }
+        render:   { color: [165, 214, 245], alpha: 210 }
+    }
+
+    loam: {
+        category: "soil"
+        physics:  { hardness: 0.6, density: 1450 }
+        render:   { color: [110, 82, 54] }
+    }
+
+    clay: {
+        category: "soil"
+        physics:  { hardness: 0.7, density: 1850 }
+        render:   { color: [158, 164, 174] }
+    }
+
+    peat: {
+        category: "soil"
+        physics:  { tags_add: ["flammable"], hardness: 0.45, density: 950 }
+        render:   { color: [68, 48, 34] }
+    }
+
+    // Жидкости со свечением
+    lava: {
+        category: "liquid"
+        physics:  { tags_add: ["light_source"], density: 2600 }
+        light:    { emit: 15, block: 0 }
+        render:   { color: [255, 90, 0], alpha: 255 }
+    }
+
+    magma_deep: {
+        extends: "lava"
+        light:   { emit: 15 }
+        render:  { color: [200, 50, 0], alpha: 255 }
+    }
+}

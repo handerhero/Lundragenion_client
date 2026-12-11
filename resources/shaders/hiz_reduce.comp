@@ -1,0 +1,39 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uSrcDepth;
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D uDstMip;
+
+layout(push_constant) uniform Push {
+    ivec2 srcSize;
+    ivec2 dstSize;
+    uint  isCopy;
+} pc;
+
+void main() {
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    if (dst.x >= pc.dstSize.x || dst.y >= pc.dstSize.y) return;
+
+    if (pc.isCopy != 0u) {
+        float d = texelFetch(uSrcDepth, dst, 0).r;
+        imageStore(uDstMip, dst, vec4(d));
+        return;
+    }
+
+    ivec2 p = dst * 2;
+    float d0 = texelFetch(uSrcDepth, min(p + ivec2(0, 0), pc.srcSize - 1), 0).r;
+    float d1 = texelFetch(uSrcDepth, min(p + ivec2(1, 0), pc.srcSize - 1), 0).r;
+    float d2 = texelFetch(uSrcDepth, min(p + ivec2(0, 1), pc.srcSize - 1), 0).r;
+    float d3 = texelFetch(uSrcDepth, min(p + ivec2(1, 1), pc.srcSize - 1), 0).r;
+
+    float d = max(max(d0, d1), max(d2, d3));
+    if ((pc.srcSize.x & 1) != 0 && dst.x == pc.dstSize.x - 1) {
+        d = max(d, texelFetch(uSrcDepth, min(p + ivec2(2, 0), pc.srcSize - 1), 0).r);
+        d = max(d, texelFetch(uSrcDepth, min(p + ivec2(2, 1), pc.srcSize - 1), 0).r);
+    }
+    if ((pc.srcSize.y & 1) != 0 && dst.y == pc.dstSize.y - 1) {
+        d = max(d, texelFetch(uSrcDepth, min(p + ivec2(0, 2), pc.srcSize - 1), 0).r);
+        d = max(d, texelFetch(uSrcDepth, min(p + ivec2(1, 2), pc.srcSize - 1), 0).r);
+    }
+    imageStore(uDstMip, dst, vec4(d));
+}

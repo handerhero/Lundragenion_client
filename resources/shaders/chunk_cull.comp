@@ -1,0 +1,156 @@
+#version 460
+#extension GL_KHR_shader_subgroup_basic  : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+layout(local_size_x = 64) in;
+
+struct ChunkHeader {
+    uvec2 position;
+    uint  firstOffset[3];
+    uint  count[3];
+};
+
+struct DrawCommand {
+    uint count;
+    uint instanceCount;
+    uint first;
+    uint baseInstance;
+};
+
+layout(std430, set = 0, binding = 1)  readonly  restrict buffer Headers    { ChunkHeader headers[]; };
+layout(std430, set = 0, binding = 3)  writeonly restrict buffer OutOpaque  { DrawCommand cmdsOpaque[]; };
+layout(std430, set = 0, binding = 4)  writeonly restrict buffer OutTransp  { DrawCommand cmdsTransp[]; };
+layout(std430, set = 0, binding = 5)  writeonly restrict buffer OutBlend   { DrawCommand cmdsBlend[]; };
+layout(std430, set = 0, binding = 6)            restrict buffer Counters   { uint drawCount[3]; };
+layout(std430, set = 0, binding = 12) readonly  restrict buffer CaveVis    { uint visBits[]; };
+layout(        set = 0, binding = 13) uniform   sampler2D       uHiZ;
+layout(std140, set = 0, binding = 14) uniform   CullUBO {
+    vec4 planes[6];
+    mat4 prevViewProj;
+    mat4 curViewProj;
+} cu;
+layout(std430, set = 0, binding = 15)           restrict buffer DrawnP1    { uint drawnP1[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 playerChunk;
+    uint  activeCount;
+    vec3  camLocal;
+    float maxDistSq;
+    uint  phase;
+    uint  useHiZ;
+    uvec2 _pad;
+} pc;
+
+bool isAABBVisible(vec3 center, vec3 extent) {
+    for (int i = 0; i < 6; ++i) {
+        vec4 plane = cu.planes[i];
+        if (dot(plane.xyz, center) + plane.w + dot(abs(plane.xyz), extent) < 0.0) return false;
+    }
+    return true;
+}
+
+bool isOccludedByHiZ(vec3 center, vec3 extent, mat4 vp) {
+    vec2 uvMin = vec2(1.0);
+    vec2 uvMax = vec2(0.0);
+    float zMin = 1.0;
+
+    for (int i = 0; i < 8; ++i) {
+        vec3 corner = center + extent * vec3(
+            (i & 1) != 0 ? 1.0 : -1.0,
+            (i & 2) != 0 ? 1.0 : -1.0,
+            (i & 4) != 0 ? 1.0 : -1.0
+        );
+        vec4 clip = vp * vec4(corner, 1.0);
+        if (clip.w <= 0.001) return false;
+        vec3 ndc = clip.xyz / clip.w;
+        vec2 uv  = ndc.xy * 0.5 + 0.5;
+        uvMin = min(uvMin, uv);
+        uvMax = max(uvMax, uv);
+        zMin  = min(zMin, ndc.z);
+    }
+
+    uvMin = clamp(uvMin, 0.0, 1.0);
+    uvMax = clamp(uvMax, 0.0, 1.0);
+    if (uvMin.x >= uvMax.x || uvMin.y >= uvMax.y) return false;
+
+    vec2 hizSize = vec2(textureSize(uHiZ, 0));
+    vec2 rectPx  = (uvMax - uvMin) * hizSize;
+    float mip    = ceil(log2(max(max(rectPx.x, rectPx.y), 1.0)));
+
+    float d0 = textureLod(uHiZ, vec2(uvMin.x, uvMin.y), mip).r;
+    float d1 = textureLod(uHiZ, vec2(uvMax.x, uvMin.y), mip).r;
+    float d2 = textureLod(uHiZ, vec2(uvMin.x, uvMax.y), mip).r;
+    float d3 = textureLod(uHiZ, vec2(uvMax.x, uvMax.y), mip).r;
+    return zMin > max(max(d0, d1), max(d2, d3));
+}
+
+ivec3 unpack_chunk_pos(uvec2 c) {
+    return ivec3(
+        bitfieldExtract(int(c.x), 0, 20),
+        bitfieldExtract(int(c.x), 20, 12),
+        bitfieldExtract(int(c.y), 0, 20)
+    );
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint counts[3] = uint[3](0u, 0u, 0u);
+    bool visFrustum = false;
+    bool occluded   = false;
+    uint p1Flag     = 0u;
+
+    if (idx < pc.activeCount) {
+        counts[0] = headers[idx].count[0];
+        counts[1] = headers[idx].count[1];
+        counts[2] = headers[idx].count[2];
+
+        bool caveVis = (visBits[idx >> 5u] & (1u << (idx & 31u))) != 0u;
+        if (caveVis && (counts[0] | counts[1] | counts[2]) != 0u) {
+            vec3 center = vec3(unpack_chunk_pos(headers[idx].position) - pc.playerChunk) * 32.0 + 16.0 - pc.camLocal;
+            if (pc.maxDistSq < 0.0) {
+                visFrustum = true;
+            } else {
+                vec3 d = max(abs(center) - vec3(16.0), vec3(0.0));
+                if (dot(d, d) <= pc.maxDistSq) {
+                    visFrustum = isAABBVisible(center, vec3(16.0));
+                }
+            }
+            if (visFrustum && pc.useHiZ != 0u) {
+                mat4 vp = (pc.phase == 0u) ? cu.prevViewProj : cu.curViewProj;
+                occluded = isOccludedByHiZ(center, vec3(16.0), vp);
+            }
+        }
+
+        if (pc.phase == 0u) {
+            p1Flag = (visFrustum && !occluded && counts[0] > 0u) ? 1u : 0u;
+            drawnP1[idx] = p1Flag;
+        } else {
+            p1Flag = drawnP1[idx];
+        }
+    }
+
+    uint maxPass = (pc.phase == 0u) ? 1u : 3u;
+    for (uint p = 0u; p < maxPass; ++p) {
+        uint c = counts[p];
+        bool v = visFrustum && !occluded && (c > 0u);
+        if (pc.phase == 1u && p == 0u) {
+            v = v && (p1Flag == 0u);
+        }
+
+        uvec4 ballot = subgroupBallot(v);
+        uint countInSubgroup = subgroupBallotBitCount(ballot);
+        uint baseIndex = 0u;
+        if (subgroupElect() && countInSubgroup > 0u) {
+            baseIndex = atomicAdd(drawCount[p], countInSubgroup);
+        }
+        baseIndex = subgroupBroadcastFirst(baseIndex);
+
+        if (v) {
+            uint finalIdx = baseIndex + subgroupBallotExclusiveBitCount(ballot);
+            DrawCommand cmd = DrawCommand(4u, c, 0u, idx);
+            if (p == 0u)      cmdsOpaque[finalIdx] = cmd;
+            else if (p == 1u) cmdsTransp[finalIdx] = cmd;
+            else              cmdsBlend[finalIdx]  = cmd;
+        }
+    }
+}

@@ -1,0 +1,173 @@
+package main
+
+import "core:math"
+import "core:math/linalg"
+import "core:time"
+import glfw "vendor:glfw"
+
+import "engine_math"
+import "input"
+import "physics"
+import "render"
+
+op_prof_record :: proc "contextless" (p: ^Profiler, sec: Prof_Section, d: time.Duration) {
+    e := &p.entries[sec]
+    e.frame_accum += d
+    e.calls_in_frame += 1
+}
+
+op_prof_end_frame :: proc "contextless" (p: ^Profiler) {
+    for sec in Prof_Section {
+        e := &p.entries[sec]
+        ms := time.duration_milliseconds(e.frame_accum)
+        e.last_ms = ms
+        e.last_calls = e.calls_in_frame
+        e.avg_ms = ms if p.frame_count == 0 else math.lerp(e.avg_ms, ms, 0.08)
+        if ms > e.max_ms {
+            e.max_ms = ms
+        }
+        e.total_ms += ms
+        e.total_calls += u64(e.calls_in_frame)
+        e.frame_accum = 0
+        e.calls_in_frame = 0
+    }
+    p.frame_count += 1
+}
+
+op_prof_reset_peaks :: proc "contextless" (p: ^Profiler) {
+    for sec in Prof_Section {
+        p.entries[sec].max_ms = 0
+    }
+}
+
+op_scale_player_model :: proc "contextless" (verts: []render.Vertex) -> (min_v, max_v, size: [3]f32, scaled: bool, scale: f32) {
+    min_v = [3]f32{ 999999,  999999,  999999}
+    max_v = [3]f32{-999999, -999999, -999999}
+    for v in verts {
+        min_v.x = min(min_v.x, v.pos.x); min_v.y = min(min_v.y, v.pos.y); min_v.z = min(min_v.z, v.pos.z)
+        max_v.x = max(max_v.x, v.pos.x); max_v.y = max(max_v.y, v.pos.y); max_v.z = max(max_v.z, v.pos.z)
+    }
+    size = max_v - min_v
+    if size.y > 3.0 {
+        scale = 1.8 / size.y
+        scaled = true
+        for &v in verts {
+            v.pos.x = (v.pos.x - (min_v.x + max_v.x) * 0.5) * scale
+            v.pos.y = (v.pos.y - min_v.y) * scale
+            v.pos.z = (v.pos.z - (min_v.z + max_v.z) * 0.5) * scale
+        }
+    }
+    return
+}
+
+op_handle_camera_mode_toggle :: proc "contextless" (client: ^Client) {
+    f5_down := false
+    for i in 0 ..< client.input.count {
+        if client.input.keys[i] == glfw.KEY_F5 {
+            f5_down = true
+            break
+        }
+    }
+    if f5_down && !client.f5_pressed_prev {
+        switch client.camera_mode {
+        case .First_Person:       client.camera_mode = .Third_Person_Back
+        case .Third_Person_Back:  client.camera_mode = .Third_Person_Front
+        case .Third_Person_Front: client.camera_mode = .First_Person
+        }
+    }
+    client.f5_pressed_prev = f5_down
+}
+
+op_collect_wish_dir :: proc "contextless" (inp: ^input.Input_State, forward, right: [4]f32) -> (wish: [3]f64, jump, descend, sprint, quit: bool) {
+    fwd := [3]f64{f64(forward.x), 0, f64(forward.z)}
+    if len_sq := fwd.x * fwd.x + fwd.z * fwd.z; len_sq > 1e-6 {
+        fwd /= math.sqrt(len_sq)
+    }
+
+    rgt := [3]f64{f64(right.x), 0, f64(right.z)}
+    if len_sq := rgt.x * rgt.x + rgt.z * rgt.z; len_sq > 1e-6 {
+        rgt /= math.sqrt(len_sq)
+    }
+
+    for i in 0 ..< inp.count {
+        switch inp.keys[i] {
+        case glfw.KEY_W:            wish += fwd
+        case glfw.KEY_S:            wish -= fwd
+        case glfw.KEY_D:            wish += rgt
+        case glfw.KEY_A:            wish -= rgt
+        case glfw.KEY_SPACE:        jump = true
+        case glfw.KEY_LEFT_CONTROL: descend = true
+        case glfw.KEY_C:            descend = true
+        case glfw.KEY_LEFT_SHIFT:   sprint = true
+        case glfw.KEY_ESCAPE:       quit = true
+        }
+    }
+
+    if len_sq := wish.x * wish.x + wish.z * wish.z; len_sq > 1e-6 {
+        wish /= math.sqrt(len_sq)
+    }
+    return
+}
+
+op_compute_camera_pose :: proc(
+world_pos: [3]f64, eye_height: f64, player_rot: engine_math.Rot4D, forward: [4]f32, mode: render.Camera_Mode,
+) -> (cam_pos: [3]f64, render_rot: engine_math.Rot4D) {
+    eye_pos := world_pos
+    eye_pos.y += eye_height
+    cam_pos = eye_pos
+    render_rot = player_rot
+
+    switch mode {
+    case .First_Person:
+    case .Third_Person_Back:
+        cam_pos.x -= f64(forward.x) * THIRD_PERSON_DIST
+        cam_pos.y -= f64(forward.y) * THIRD_PERSON_DIST
+        cam_pos.z -= f64(forward.z) * THIRD_PERSON_DIST
+    case .Third_Person_Front:
+        cam_pos.x += f64(forward.x) * THIRD_PERSON_DIST
+        cam_pos.y += f64(forward.y) * THIRD_PERSON_DIST
+        cam_pos.z += f64(forward.z) * THIRD_PERSON_DIST
+        render_rot = engine_math.rot4d_mul(player_rot, engine_math.rot4d_from_axis_angle_3d({0, 1, 0}, math.PI))
+    }
+    return
+}
+
+op_build_player_entity_cmd :: proc(
+world_pos, cam_pos: [3]f64, forward: [4]f32, mode: render.Camera_Mode, vert_count: u32,
+) -> (cmd: render.Entity_Draw_Cmd, ok: bool) {
+    if mode == .First_Person || vert_count == 0 do return {}, false
+
+    rel_x := f32(world_pos.x - cam_pos.x)
+    rel_y := f32(world_pos.y - cam_pos.y)
+    rel_z := f32(world_pos.z - cam_pos.z)
+    yaw := math.atan2(f32(forward.x), f32(forward.z))
+
+    model_mat := linalg.matrix4_translate_f32([3]f32{rel_x, rel_y, rel_z}) *
+    linalg.matrix4_rotate_f32(yaw, [3]f32{0, 1, 0})
+
+    return render.Entity_Draw_Cmd{
+        model        = model_mat,
+        vertex_count = vert_count,
+    }, true
+}
+
+op_apply_spawn_blocks :: proc(client: ^Client, pos_blocks: [3]f64) {
+    client.player_body.origin, client.player_body.pos = physics.blocks_to_local(pos_blocks)
+    client.player_body.vel   = {0, 0, 0}
+    client.player_body.size  = {physics.Human_aabb.x, physics.Human_aabb.y, physics.Human_aabb.z}
+    client.player_body.flags = 0
+    client.has_spawned       = true
+
+    eye_h := client.phys_rules.eye_height if client.phys_rules.eye_height > 0 else EYE_HEIGHT
+    client.render_state.camera.position = {pos_blocks.x, pos_blocks.y + eye_h, pos_blocks.z, 0}
+    client.last_sent_pos = pos_blocks
+}
+
+op_apply_move_blocks :: proc(client: ^Client, pos_blocks: [3]f64) {
+    client.player_body.origin, client.player_body.pos = physics.blocks_to_local(pos_blocks)
+    client.player_body.vel = {0, 0, 0}
+
+    eye_h := client.phys_rules.eye_height if client.phys_rules.eye_height > 0 else EYE_HEIGHT
+    client.render_state.camera.position = {pos_blocks.x, pos_blocks.y + eye_h, pos_blocks.z, 0}
+    client.last_sent_pos = pos_blocks
+}

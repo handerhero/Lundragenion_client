@@ -1,0 +1,62 @@
+namespace: "base"
+
+// Основные породы генератора (Rock_Strata_Palette) + базовые варианты обработки
+entries: {
+    granite: {
+        category: "rock"
+        physics:  { hardness: 3.8, density: 2690 }
+        render:   { color: [165, 110, 100] }
+        variants: {
+            cobble:   { physics: { hardness: 2.8, friction: 0.72 }, render: { color: [152, 100, 92] } }
+            polished: { physics: { hardness: 3.8, friction: 0.35 }, render: { color: [176, 120, 110] } }
+        }
+    }
+
+    basalt: {
+        category: "rock"
+        physics:  { hardness: 4.2, density: 2950 }
+        render:   { color: [62, 64, 70] }
+        variants: {
+            cobble:   { physics: { hardness: 3.1, friction: 0.72 }, render: { color: [54, 56, 62] } }
+            polished: { physics: { hardness: 4.2, friction: 0.35 }, render: { color: [72, 74, 82] } }
+        }
+    }
+
+    limestone: {
+        category: "rock"
+        physics:  { hardness: 2.4, density: 2500 }
+        render:   { color: [205, 198, 178] }
+        variants: {
+            cobble:   { physics: { hardness: 1.9, friction: 0.72 }, render: { color: [192, 185, 165] } }
+            polished: { physics: { hardness: 2.4, friction: 0.35 }, render: { color: [215, 208, 190] } }
+        }
+    }
+
+    sandstone: {
+        category: "rock"
+        physics:  { hardness: 2.0, density: 2300 }
+        render:   { color: [214, 190, 138] }
+        variants: {
+            cobble:   { physics: { hardness: 1.6, friction: 0.72 } }
+            polished: { physics: { hardness: 2.0, friction: 0.35 }, render: { color: [224, 200, 148] } }
+        }
+    }
+
+    shale: {
+        category: "rock"
+        physics:  { hardness: 1.8, density: 2450 }
+        render:   { color: [92, 98, 102] }
+    }
+
+    obsidian: {
+        category: "rock"
+        physics:  { hardness: 12.0, density: 2400, friction: 0.45 }
+        render:   { color: [24, 16, 36] }
+    }
+
+    gravel: {
+        category: "soil"
+        physics:  { tags_add: ["falling"], hardness: 0.6, density: 1750, friction: 0.75 }
+        render:   { color: [132, 128, 124] }
+    }
+}

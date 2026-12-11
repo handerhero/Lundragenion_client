@@ -1,0 +1,38 @@
+namespace: "base"
+
+categories: {
+    cobble: {
+        extends: "rock"
+        physics: { hardness: 2.4, friction: 0.72 }
+    }
+    polished: {
+        extends: "rock"
+        physics: { hardness: 3.2, friction: 0.35 }
+    }
+}
+
+entries: {
+    bedrock: {
+        category: "rock"
+        physics:  { hardness: -1, density: 5000 }
+        render:   { color: [40, 40, 44] }
+    }
+
+    barrier: {
+        category: "default"
+        physics:  { tags: ["solid"], hardness: -1, density: 9999 }
+        light:    { block: 0 }
+        render:   { color: [255, 0, 0], alpha: 0 }
+    }
+
+    // Fallback-блок для ID из удалённых модов
+    missing: {
+        category: "default"
+        render:   { color: [255, 0, 255] }
+    }
+
+    debug: {
+        category: "default"
+        render:   { color: [0, 255, 180] }
+    }
+}

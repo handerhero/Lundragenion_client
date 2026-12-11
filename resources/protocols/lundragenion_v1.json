@@ -1,0 +1,25 @@
+{
+  "standard": "lundragenion_v1",
+  "transport": "udp",
+  "coord": {
+    "mode": "segment_f64",
+    "segment_edge": 4096.0,
+    "quant_shift": 40
+  },
+  "chunk": {
+    "edge": 32,
+    "layout": "morton_4x4x4"
+  },
+  "world": {
+    "min_chunk_y": -1023,
+    "max_chunk_y": 1024
+  },
+  "physics": {
+    "gravity": 19.0,
+    "walk_speed": 4.3,
+    "run_speed": 7.2,
+    "jump_speed": 7.0,
+    "eye_height": 1.62
+  },
+  "block_remap": {}
+}
