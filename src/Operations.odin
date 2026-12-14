@@ -10,6 +10,72 @@ import "input"
 import "physics"
 import "render"
 
+
+op_32_to_hex :: proc "contextless" (pub: [32]u8, dst: []u8) -> string {
+    if len(dst) < 64 do return ""
+    hex_chars := "0123456789abcdef"
+    for b, i in pub {
+        dst[i * 2]     = hex_chars[b >> 4]
+        dst[i * 2 + 1] = hex_chars[b & 0x0F]
+    }
+    return string(dst[:64])
+}
+
+op_hex_to_32 :: proc "contextless" (hex_str: string) -> (pub: [32]u8, ok: bool) {
+    if len(hex_str) != 64 do return {}, false
+    nibble :: proc "contextless" (c: u8) -> (u8, bool) {
+        switch c {
+        case '0'..='9': return c - '0', true
+        case 'a'..='f': return c - 'a' + 10, true
+        case 'A'..='F': return c - 'A' + 10, true
+        }
+        return 0, false
+    }
+    for i in 0 ..< 32 {
+        hi, ok_h := nibble(hex_str[i * 2])
+        lo, ok_l := nibble(hex_str[i * 2 + 1])
+        if !ok_h || !ok_l do return {}, false
+        pub[i] = (hi << 4) | lo
+    }
+    return pub, true
+}
+
+op_find_known_server :: proc "contextless" (text, key: string) -> (pub: [32]u8, found: bool) {
+    cur := 0
+    for cur < len(text) {
+        start := cur
+        for cur < len(text) && text[cur] != '\n' do cur += 1
+        line := text[start:cur]
+        if cur < len(text) && text[cur] == '\n' do cur += 1
+
+        // Trim пробелы/CR
+        l, r := 0, len(line)
+        for l < r && (line[l] == ' ' || line[l] == '\t' || line[l] == '\r') do l += 1
+        for r > l && (line[r-1] == ' ' || line[r-1] == '\t' || line[r-1] == '\r') do r -= 1
+        line = line[l:r]
+        if len(line) == 0 || line[0] == '#' do continue
+
+        sp := 0
+        for sp < len(line) && line[sp] != ' ' && line[sp] != '\t' do sp += 1
+        if sp == 0 || sp >= len(line) do continue
+        k := line[:sp]
+        for sp < len(line) && (line[sp] == ' ' || line[sp] == '\t') do sp += 1
+        v := line[sp:]
+
+        if k == key {
+            if p, ok := op_hex_to_32(v); ok do return p, true
+        }
+    }
+    return {}, false
+}
+
+op_yaw_to_facing4 :: proc "contextless" (fwd: [4]f32) -> u8 {
+    if abs(fwd.x) > abs(fwd.z) {
+        return 1 if fwd.x >= 0 else 3 // East (+X) / West (-X)
+    }
+    return 2 if fwd.z >= 0 else 0     // South (+Z) / North (-Z)
+}
+
 op_prof_record :: proc "contextless" (p: ^Profiler, sec: Prof_Section, d: time.Duration) {
     e := &p.entries[sec]
     e.frame_accum += d

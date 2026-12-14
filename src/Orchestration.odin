@@ -10,7 +10,6 @@ import "core:time"
 import "../AspidTS/aspid_core"
 import "../AspidTS/aspid_tasks"
 import glfw "vendor:glfw"
-import io "../server_io"
 
 import ck "chunk"
 import "engine_math"
@@ -79,6 +78,21 @@ orch_handle_render_toggles :: proc(client: ^Client) {
         fmt.printfln("[render] Ambient Occlusion: %s", "ВКЛ" if client.render_state.ao_enabled else "ВЫКЛ")
     }
     client.ao_key_prev = f6_down
+}
+
+orch_known_server_load :: proc(host: string, port: int) -> (pub: [32]u8, found: bool) {
+    raw, ok := res_known_servers_read()
+    if !ok do return {}, false
+    return op_find_known_server(string(raw), fmt.tprintf("%s:%d", host, port))
+}
+
+orch_known_server_save :: proc(host: string, port: int, pub: [32]u8) {
+    existing, _ := res_known_servers_read()
+    hex_buf: [64]u8
+    hex  := op_32_to_hex(pub, hex_buf[:])
+    line := fmt.tprintf("%s:%d %s\n", host, port, hex)
+    full := strings.concatenate({string(existing), line}, context.temp_allocator)
+    res_known_servers_write(transmute([]u8)full)
 }
 
 orch_handle_flight_toggle :: proc(client: ^Client, space_down: bool, now: f64) {
@@ -163,8 +177,10 @@ orch_send_gui_net_events :: proc(client: ^Client) {
         switch ev.kind {
         case .None, .Button_Click:
         case .Select_Hotbar_Slot:
+            client.inv_selected_local = ev.src_slot
             net_adapter.io_box_send(&client.net, net_adapter.Cmd_Select_Slot{
-                slot = u8(ev.src_slot),
+                ext_id     = client.inv_selected_ext,
+                local_slot = ev.src_slot,
             })
         case .Inventory_Swap_Or_Merge:
             net_adapter.io_box_send(&client.net, net_adapter.Cmd_Inventory_Action{
@@ -367,6 +383,12 @@ client_net_tick :: proc(client: ^Client) {
             case net_adapter.Event_Join_Accepted:
                 client.player_entity_id = e.entity_id
                 fmt.println("[client] Сервер принял подключение. Мой entity_id:", e.entity_id)
+            case net_adapter.Event_Server_Trusted:
+                orch_known_server_save(client.net.host, client.net.port, e.server_pub)
+                fmt.println("[client] Публичный ключ сервера сохранён (TOFU)")
+
+            case net_adapter.Event_Auth_Failed:
+                fmt.eprintfln("[client] Ошибка входа (%v): %s", e.status, e.reason)
             case net_adapter.Event_Entity_Spawn:
                 if e.entity_id == client.player_entity_id {
                     op_apply_spawn_blocks(client, e.pos_blocks)
@@ -394,8 +416,14 @@ client_net_tick :: proc(client: ^Client) {
                     })
                 }
             case net_adapter.Event_Inventory_Sync:
+                client.inv_selected_ext   = e.selected_ext
+                client.inv_selected_local = e.selected_local
+                mem_client_set_inventory(client, e.extensions, e.slots)
+
                 slots: [gui.INVENTORY_TOTAL_SLOTS]gui.Slot_Data
-                for s, i in e.slots {
+                n := min(len(e.slots), gui.INVENTORY_TOTAL_SLOTS)
+                for i in 0 ..< n {
+                    s := e.slots[i]
                     slots[i] = gui.Slot_Data{
                         item_id    = s.item_id,
                         count      = s.count,
@@ -403,7 +431,7 @@ client_net_tick :: proc(client: ^Client) {
                         meta       = s.meta,
                     }
                 }
-                gui.gui_set_inventory(&client.gui, e.selected_slot, slots[:])
+                gui.gui_set_inventory(&client.gui, u8(e.selected_local), slots[:n])
             case net_adapter.Event_Inventory_Slot:
                 gui.gui_set_slot(&client.gui, int(e.slot), gui.Slot_Data{
                     item_id    = e.item.item_id,
@@ -631,7 +659,7 @@ client_init :: proc(client: ^Client) -> My_Error {
     fmt.printfln("[client] Подключение к %s:%d (ник: %s)...", srv_host, srv_port, srv_nick)
     t0 = time.tick_now()
     block_lookup := registers.blocks_lookup_view(&client.blocks_state)
-    chunk_hooks := io.Chunk_Codec_Hooks{
+    chunk_hooks := net_adapter.Chunk_Codec_Hooks{
         max_encoded_bytes = ck.CODEC_MAX_ENCODED,
         decode_blocks     = proc(src: []u8, dst: []u16) -> bool {
             return ck.chunk_decode_blocks(src, dst)

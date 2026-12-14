@@ -108,6 +108,33 @@ Flags :: struct {
     sched_initialized:   bool,
 }
 
+Remote_Entity :: struct {
+    entity_id:   u32,
+    entity_type: u8,
+    pos_blocks:  [3]f64,
+    kind_mask:   u32,
+    materia:     net_adapter.Materia_Data,
+    soma:        net_adapter.Soma_Data,
+}
+
+Client_Blueprint_Cache :: struct {
+    id:             u16,
+    min_depth:      u8,
+    result_item_id: u16,
+    result_count:   u16,
+    name:           string,
+    ingredients:    []net_adapter.Wire_Blueprint_Ingr_Data,
+}
+
+Open_Chest_View :: struct {
+    valid:     bool,
+    coord:     [4]i64,
+    kind:      u8,
+    is_paired: bool,
+    slots:     [54]net_adapter.Item_Slot_Data,
+    slot_cnt:  int,
+}
+
 Client :: struct {
     blocks_cfg:          registers.Blocks_Init_Config,
     blocks_state:        registers.Blocks_State,
@@ -122,6 +149,36 @@ Client :: struct {
     ts_sched:            aspid_tasks.Task_Scheduler,
     flags:               Flags,
     frames:              u64,
+
+    // Динамический инвентарь и каталоги
+    inv_selected_ext:   u32,
+    inv_selected_local: u16,
+    inv_extensions:     [dynamic]net_adapter.Inventory_Ext_Data,
+    inv_slots:          [dynamic]net_adapter.Item_Slot_Data,
+    item_defs:          map[u16]net_adapter.Wire_Item_Def_Data,
+    materials:          map[u32]net_adapter.Event_Material_Def_Sync,
+    blueprints:         [dynamic]Client_Blueprint_Cache,
+    crafted_instances:  map[u16]net_adapter.Event_Crafted_Instance_Sync,
+    catalogs_ready:     bool,
+
+    // Удалённые сущности и состояние систем сервера
+    remote_entities:    map[u32]Remote_Entity,
+    char_sheet:         net_adapter.Event_Character_Sheet_Sync,
+    soul_state:         net_adapter.Event_Soul_State_Sync,
+    artifice_report:    net_adapter.Event_Artifice_Report,
+    has_artifice_rep:   bool,
+    mining_target:      [4]i64,
+    mining_progress:    f32,
+    mining_active:      bool,
+    open_chest:         Open_Chest_View,
+    exercise_kind:      u8,
+    exercise_active:    bool,
+    exercise_fatigue:   f32,
+    frame_4d:           net_adapter.Event_Client_Frame_4D,
+    last_lmb_down:      bool,
+    exercise_key_prev:  bool,
+    artifice_key_prev:  bool,
+    chest_close_prev:   bool,
 
     player_body:         physics.Body,
     player_entity_id:    u32,

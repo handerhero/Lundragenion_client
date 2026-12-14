@@ -2,6 +2,7 @@ package world_client
 
 import "core:fmt"
 import "core:mem"
+import "core:math"
 
 import ck "../chunk"
 import ct "../contracts"
@@ -569,4 +570,81 @@ update_cave_culling :: proc(wc: ^World_Client, rs: ^render.State, frame: u32) {
     for flat in wc.cull_touched {
         wc.cull_grid[flat].entered = 0
     }
+}
+
+apply_block_delta :: proc(wc: ^World_Client, rs: ^render.State, coord: [4]i64, new_block: u16) {
+    cc := ck.Chunk_Coord{
+        i32(coord[0] >> ct.CHUNK_SHIFT),
+        i32(coord[1] >> ct.CHUNK_SHIFT),
+        i32(coord[2] >> ct.CHUNK_SHIFT),
+    }
+    hdr := ck.chunk_find(&wc.chunks, cc)
+    if hdr == nil do return
+
+    lx := int(coord[0] & ct.CHUNK_MASK)
+    ly := int(coord[1] & ct.CHUNK_MASK)
+    lz := int(coord[2] & ct.CHUNK_MASK)
+    slot := ck.morton_encode_3d(u32(lx >> 2), u32(ly >> 2), u32(lz >> 2))
+    loc  := (lx & 3) + (ly & 3) * ct.TILE_EDGE + (lz & 3) * ct.TILE_EDGE * ct.TILE_EDGE
+    hdr.tiles[slot].blocks[loc] = ck.Block(new_block)
+    hdr.version += 1
+
+    wc.solid.cache_valid = false
+    chunk_block_edited(wc, rs, hdr, lx, ly, lz)
+}
+
+// 3D Amanatides-Woo DDA рейкаст для копания/строительства/активации
+raycast_solid_block :: proc (
+wc: ^World_Client,
+origin, dir: [3]f64,
+max_dist: f64 = 5.5,
+) -> (hit: bool, coord: [4]i64, face: u8) {
+    if wc == nil do return false, {}, 0
+    len_d := math.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
+    if len_d < 1e-9 do return false, {}, 0
+    d := dir / len_d
+
+    bx := i64(math.floor(origin.x))
+    by := i64(math.floor(origin.y))
+    bz := i64(math.floor(origin.z))
+
+    step_x := i64(1) if d.x >= 0 else i64(-1)
+    step_y := i64(1) if d.y >= 0 else i64(-1)
+    step_z := i64(1) if d.z >= 0 else i64(-1)
+
+    inf := f64(1e30)
+    tdx := abs(1.0 / d.x) if abs(d.x) > 1e-9 else inf
+    tdy := abs(1.0 / d.y) if abs(d.y) > 1e-9 else inf
+    tdz := abs(1.0 / d.z) if abs(d.z) > 1e-9 else inf
+
+    tmx := ((f64(bx + 1) - origin.x) if step_x > 0 else (origin.x - f64(bx))) * tdx
+    tmy := ((f64(by + 1) - origin.y) if step_y > 0 else (origin.y - f64(by))) * tdy
+    tmz := ((f64(bz + 1) - origin.z) if step_z > 0 else (origin.z - f64(bz))) * tdz
+
+    last_face: u8 = 3
+    t: f64 = 0.0
+    for t <= max_dist {
+        cc := ck.Chunk_Coord{
+            i32(bx >> ct.CHUNK_SHIFT),
+            i32(by >> ct.CHUNK_SHIFT),
+            i32(bz >> ct.CHUNK_SHIFT),
+        }
+        if hdr := ck.chunk_find(&wc.chunks, cc); hdr != nil {
+            blk := ck.chunk_get_block(hdr, int(bx & ct.CHUNK_MASK), int(by & ct.CHUNK_MASK), int(bz & ct.CHUNK_MASK))
+            if blk != 0 {
+                return true, {bx, by, bz, 0}, last_face
+            }
+        }
+        if tmx < tmy && tmx < tmz {
+            t = tmx; tmx += tdx; bx += step_x
+            last_face = 0 if step_x > 0 else 1 // Neg_X / Pos_X
+        } else if tmy < tmz {
+            t = tmy; tmy += tdy; by += step_y
+            last_face = 2 if step_y > 0 else 3 // Neg_Y / Pos_Y
+        } else {
+            t = tmz; tmz += tdz; bz += step_z
+            last_face = 4 if step_z > 0 else 5 // Neg_Z / Pos_Z
+        }
+    }
+    return false, {}, 0
 }

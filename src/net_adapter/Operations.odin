@@ -6,21 +6,32 @@ import "core:sync"
 import "../../network"
 
 import ct "../contracts"
-import "../../server_io"
 
-op_build_network_channels :: proc "contextless" (specs: []server_io.Channel_Spec, out: []network.Channel_Config) -> int {
-    n := min(len(specs), len(out))
-    for i in 0 ..< n {
-        s := specs[i]
-        out[i] = network.Channel_Config{
-            id                   = u8(s.id),
-            reliable             = s.reliable,
-            ordered              = s.ordered,
-            priority             = s.priority,
-            bandwidth_budget_bps = s.bandwidth_budget_bps,
-        }
+op_read_u16_le :: #force_inline proc "contextless" (b: []byte) -> (u16, bool) {
+    if len(b) < 2 do return 0, false
+    return u16(b[0]) | (u16(b[1]) << 8), true
+}
+
+op_write_u16_le :: #force_inline proc "contextless" (dst: []byte, v: u16) {
+    dst[0] = u8(v)
+    dst[1] = u8(v >> 8)
+}
+
+op_i64_quants_to_blocks :: #force_inline proc "contextless" (x, y, z: i64) -> [3]f64 {
+    return {
+        f64(x) / QUANTS_PER_BLOCK,
+        f64(y) / QUANTS_PER_BLOCK,
+        f64(z) / QUANTS_PER_BLOCK,
     }
-    return n
+}
+
+op_blocks_to_i64_quants :: #force_inline proc "contextless" (pos_blocks: [3]f64) -> [4]i64 {
+    return [4]i64{
+        i64(math.round(pos_blocks.x * QUANTS_PER_BLOCK)),
+        i64(math.round(pos_blocks.y * QUANTS_PER_BLOCK)),
+        i64(math.round(pos_blocks.z * QUANTS_PER_BLOCK)),
+        0,
+    }
 }
 
 op_standard_filename :: proc "contextless" (std: Standard_Kind) -> string {
@@ -201,23 +212,6 @@ op_convert_chunk_to_morton :: proc "contextless" (rules: ^Conversion_Rules, src:
                 }
             }
         }
-    }
-}
-
-op_quants_to_blocks :: #force_inline proc "contextless" (pos: server_io.Position) -> [3]f64 {
-    return {
-        f64(pos.x) / QUANTS_PER_BLOCK,
-        f64(pos.y) / QUANTS_PER_BLOCK,
-        f64(pos.z) / QUANTS_PER_BLOCK,
-    }
-}
-
-op_blocks_to_quants :: #force_inline proc "contextless" (pos_blocks: [3]f64) -> server_io.Position {
-    return server_io.Position{
-        i64(math.round(pos_blocks.x * QUANTS_PER_BLOCK)),
-        i64(math.round(pos_blocks.y * QUANTS_PER_BLOCK)),
-        i64(math.round(pos_blocks.z * QUANTS_PER_BLOCK)),
-        0,
     }
 }
 

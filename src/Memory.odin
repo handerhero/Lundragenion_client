@@ -6,6 +6,9 @@ import "net_adapter"
 import "registers"
 import "render"
 import "world_client"
+import "core:os"
+import "core:fmt"
+import "core:strings"
 
 // ============================================================================
 // [Memory :: Physical & Branch Lifecycle]
@@ -68,4 +71,24 @@ mem_client_exit :: proc(client: ^Client) {
         registers.blocks_exit(&client.blocks_state)
         client.flags.blocks_initialized = false
     }
+}
+
+
+KNOWN_SERVERS_PATH :: "resources/known_servers.txt"
+
+res_known_servers_read :: proc() -> ([]u8, bool) {
+    if !os.exists(KNOWN_SERVERS_PATH) do return nil, false
+    raw, err := os.read_entire_file(KNOWN_SERVERS_PATH, context.temp_allocator)
+    return raw, err == nil
+}
+
+res_known_servers_write :: proc(data: []u8) {
+    _ = os.write_entire_file(KNOWN_SERVERS_PATH, data)
+}
+
+mem_client_set_inventory :: proc(client: ^Client, exts: []net_adapter.Inventory_Ext_Data, slots: []net_adapter.Item_Slot_Data) {
+    resize(&client.inv_extensions, len(exts))
+    if len(exts) > 0 do copy(client.inv_extensions[:], exts)
+    resize(&client.inv_slots, len(slots))
+    if len(slots) > 0 do copy(client.inv_slots[:], slots)
 }
