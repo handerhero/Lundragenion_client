@@ -9,6 +9,7 @@ import "world_client"
 import "core:os"
 import "core:fmt"
 import "core:strings"
+import "core:slice"
 
 // ============================================================================
 // [Memory :: Physical & Branch Lifecycle]
@@ -71,6 +72,20 @@ mem_client_exit :: proc(client: ^Client) {
         registers.blocks_exit(&client.blocks_state)
         client.flags.blocks_initialized = false
     }
+
+    delete(client.inv_extensions)
+    delete(client.inv_slots)
+    for _, &it in client.item_defs do delete(it.name)
+    delete(client.item_defs)
+    for _, &m in client.materials do delete(m.name)
+    delete(client.materials)
+    for &bp in client.blueprints {
+        delete(bp.name)
+        delete(bp.ingredients)
+    }
+    delete(client.blueprints)
+    delete(client.crafted_instances)
+    delete(client.remote_entities)
 }
 
 
@@ -91,4 +106,74 @@ mem_client_set_inventory :: proc(client: ^Client, exts: []net_adapter.Inventory_
     if len(exts) > 0 do copy(client.inv_extensions[:], exts)
     resize(&client.inv_slots, len(slots))
     if len(slots) > 0 do copy(client.inv_slots[:], slots)
+}
+
+mem_remote_entity_upsert :: proc(client: ^Client, id: u32, kind: u8, pos: [3]f64) {
+    if re, ok := &client.remote_entities[id]; ok {
+        re.entity_type = kind
+        re.pos_blocks  = pos
+        return
+    }
+    client.remote_entities[id] = Remote_Entity{
+        entity_id   = id,
+        entity_type = kind,
+        pos_blocks  = pos,
+    }
+}
+
+mem_remote_entity_remove :: proc(client: ^Client, id: u32) {
+    delete_key(&client.remote_entities, id)
+}
+
+mem_remote_entity_set_materia :: proc(client: ^Client, id, kind_mask: u32, mat: net_adapter.Materia_Data) {
+    if re, ok := &client.remote_entities[id]; ok {
+        re.kind_mask = kind_mask
+        re.materia   = mat
+    }
+}
+
+mem_remote_entity_set_soma :: proc(client: ^Client, id: u32, soma: net_adapter.Soma_Data) {
+    if re, ok := &client.remote_entities[id]; ok {
+        re.soma = soma
+    }
+}
+
+mem_store_item_def :: proc(client: ^Client, def: net_adapter.Wire_Item_Def_Data) {
+    d := def
+    if old, ok := client.item_defs[def.id]; ok {
+        d.name = old.name
+    }
+    client.item_defs[def.id] = d
+}
+
+mem_store_item_name :: proc(client: ^Client, id: u16, name: string) {
+    if old, ok := &client.item_defs[id]; ok {
+        delete(old.name)
+        old.name = strings.clone(name)
+        return
+    }
+    client.item_defs[id] = net_adapter.Wire_Item_Def_Data{
+        id   = id,
+        name = strings.clone(name),
+    }
+}
+
+mem_store_material_def :: proc(client: ^Client, ev: net_adapter.Event_Material_Def_Sync) {
+    if old, ok := &client.materials[ev.id]; ok {
+        delete(old.name)
+    }
+    m := ev
+    m.name = strings.clone(ev.name)
+    client.materials[ev.id] = m
+}
+
+mem_store_blueprint_def :: proc(client: ^Client, ev: net_adapter.Event_Blueprint_Def_Sync) {
+    append(&client.blueprints, Client_Blueprint_Cache{
+        id             = ev.id,
+        min_depth      = ev.min_depth,
+        result_item_id = ev.result_item_id,
+        result_count   = ev.result_count,
+        name           = strings.clone(ev.name),
+        ingredients    = slice.clone(ev.ingredients),
+    })
 }

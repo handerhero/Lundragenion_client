@@ -170,6 +170,13 @@ orch_queue_player_entity_draw :: proc(client: ^Client, world_pos, cam_pos: [3]f6
     if cmd, ok := op_build_player_entity_cmd(world_pos, cam_pos, forward, client.camera_mode, client.player_model_verts); ok {
         mem_client_push_entity_draw(client, cmd)
     }
+    if client.player_model_verts > 0 {
+        for _, re in client.remote_entities {
+            if cmd, ok := op_build_player_entity_cmd(re.pos_blocks, cam_pos, {0, 0, 1, 0}, .Third_Person_Back, client.player_model_verts); ok {
+                mem_client_push_entity_draw(client, cmd)
+            }
+        }
+    }
 }
 
 orch_send_gui_net_events :: proc(client: ^Client) {
@@ -202,6 +209,32 @@ orch_send_gui_net_events :: proc(client: ^Client) {
                 src_slot = ev.src_slot,
                 dst_slot = ev.dst_slot,
                 count    = ev.count,
+            })
+        case .Chest_Transfer:
+            if client.open_chest.valid {
+                net_adapter.io_box_send(&client.net, net_adapter.Cmd_Chest_Action{
+                    coord       = client.open_chest.coord,
+                    action      = 0,
+                    chest_slot  = ev.src_slot,
+                    player_slot = ev.dst_slot,
+                    to_player   = ev.count > 0,
+                })
+            }
+        case .Chest_Close:
+            if client.open_chest.valid {
+                net_adapter.io_box_send(&client.net, net_adapter.Cmd_Chest_Action{
+                    coord  = client.open_chest.coord,
+                    action = 2,
+                })
+                client.open_chest.valid = false
+            }
+        case .Artifice_Preview:
+            net_adapter.io_box_send(&client.net, net_adapter.Cmd_Artifice_Synthesize{
+                depth = 4, preview_only = true,
+            })
+        case .Artifice_Craft:
+            net_adapter.io_box_send(&client.net, net_adapter.Cmd_Artifice_Synthesize{
+                depth = 4, preview_only = false,
             })
         }
     }
@@ -366,6 +399,25 @@ orch_change_render_distance :: proc(client: ^Client, delta: i32) {
     }
 }
 
+orch_sync_gui_inventory :: proc(client: ^Client) {
+    tmp_exts  := make([]gui.Gui_Ext_View, len(client.inv_extensions), context.temp_allocator)
+    tmp_slots := make([]gui.Slot_Data, len(client.inv_slots), context.temp_allocator)
+    for e, i in client.inv_extensions {
+        tmp_exts[i] = gui.Gui_Ext_View{
+            id          = e.id,
+            kind        = e.kind,
+            flags       = e.flags,
+            slot_offset = e.slot_offset,
+            slot_count  = e.slot_count,
+            slot_cap    = e.slot_cap,
+        }
+    }
+    for s, i in client.inv_slots {
+        tmp_slots[i] = gui.Slot_Data{s.item_id, s.count, s.durability, s.meta}
+    }
+    gui.gui_set_dynamic_inventory(&client.gui, client.inv_selected_ext, client.inv_selected_local, tmp_exts, tmp_slots)
+}
+
 client_net_tick :: proc(client: ^Client) {
     orch_prof_scope(&client.prof, .Net_Tick)
 
@@ -380,26 +432,39 @@ client_net_tick :: proc(client: ^Client) {
                     client.world.solid.min_chunk_y = e.world.min_chunk_y
                     client.world.solid.max_chunk_y = e.world.max_chunk_y
                 }
-            case net_adapter.Event_Join_Accepted:
-                client.player_entity_id = e.entity_id
-                fmt.println("[client] Сервер принял подключение. Мой entity_id:", e.entity_id)
+
             case net_adapter.Event_Server_Trusted:
                 orch_known_server_save(client.net.host, client.net.port, e.server_pub)
                 fmt.println("[client] Публичный ключ сервера сохранён (TOFU)")
 
             case net_adapter.Event_Auth_Failed:
                 fmt.eprintfln("[client] Ошибка входа (%v): %s", e.status, e.reason)
+
+            case net_adapter.Event_Join_Accepted:
+                client.player_entity_id = e.entity_id
+                fmt.println("[client] Сервер принял подключение. Мой entity_id:", e.entity_id)
+
             case net_adapter.Event_Entity_Spawn:
                 if e.entity_id == client.player_entity_id {
                     op_apply_spawn_blocks(client, e.pos_blocks)
                     fmt.println("[client] Успешный спавн на координатах:", e.pos_blocks)
+                } else {
+                    mem_remote_entity_upsert(client, e.entity_id, e.entity_type, e.pos_blocks)
                 }
+
             case net_adapter.Event_Entity_Move:
                 if e.entity_id == client.player_entity_id {
                     op_apply_move_blocks(client, e.pos_blocks)
+                } else {
+                    op_remote_entity_move(client, e.entity_id, e.pos_blocks)
                 }
+
+            case net_adapter.Event_Entity_Despawn:
+                mem_remote_entity_remove(client, e.entity_id)
+
             case net_adapter.Event_Chat:
                 fmt.println("[chat]", e.message)
+
             case net_adapter.Event_Stats_Sync:
                 if e.entity_id == client.player_entity_id {
                     gui.gui_set_stats(&client.gui, gui.Stats_Data{
@@ -415,30 +480,123 @@ client_net_tick :: proc(client: ^Client) {
                         xp          = e.stats.xp,
                     })
                 }
+
             case net_adapter.Event_Inventory_Sync:
                 client.inv_selected_ext   = e.selected_ext
                 client.inv_selected_local = e.selected_local
                 mem_client_set_inventory(client, e.extensions, e.slots)
+                orch_sync_gui_inventory(client)
 
-                slots: [gui.INVENTORY_TOTAL_SLOTS]gui.Slot_Data
-                n := min(len(e.slots), gui.INVENTORY_TOTAL_SLOTS)
-                for i in 0 ..< n {
-                    s := e.slots[i]
-                    slots[i] = gui.Slot_Data{
-                        item_id    = s.item_id,
-                        count      = s.count,
-                        durability = s.durability,
-                        meta       = s.meta,
-                    }
-                }
-                gui.gui_set_inventory(&client.gui, u8(e.selected_local), slots[:n])
             case net_adapter.Event_Inventory_Slot:
+                if int(e.slot) < len(client.inv_slots) {
+                    client.inv_slots[e.slot] = e.item
+                }
                 gui.gui_set_slot(&client.gui, int(e.slot), gui.Slot_Data{
                     item_id    = e.item.item_id,
                     count      = e.item.count,
                     durability = e.item.durability,
                     meta       = e.item.meta,
                 })
+
+            case net_adapter.Event_Item_Def_Sync:
+                mem_store_item_def(client, e.def)
+
+            case net_adapter.Event_Item_Def_Name:
+                mem_store_item_name(client, e.id, e.name)
+                gui.gui_set_item_name(&client.gui, e.id, e.name)
+
+            case net_adapter.Event_Material_Def_Sync:
+                mem_store_material_def(client, e)
+
+            case net_adapter.Event_Blueprint_Def_Sync:
+                mem_store_blueprint_def(client, e)
+
+            case net_adapter.Event_Catalog_Sync_Done:
+                client.catalogs_ready = true
+                fmt.printfln("[client] Каталоги получены: items=%d mats=%d bps=%d",
+                e.total_items, e.total_materials, e.total_blueprints)
+
+            case net_adapter.Event_Artifice_Report:
+                client.artifice_report  = e
+                client.has_artifice_rep = true
+                gui.gui_set_artifice_report(&client.gui, true, e.clean_probability, e.outcome)
+
+            case net_adapter.Event_Crafted_Instance_Sync:
+                client.crafted_instances[e.instance_id] = e
+
+            case net_adapter.Event_Character_Sheet_Sync:
+                if e.entity_id == client.player_entity_id {
+                    client.char_sheet = e
+                    gui.gui_set_sheet(&client.gui, e.armor, e.melee_power, e.dig_power,
+                    e.mana_conductivity, e.unlocked_artifact_slots, e.unlocked_backpack_slots)
+                }
+
+            case net_adapter.Event_Block_Mining_Progress:
+                if e.entity_id == client.player_entity_id {
+                    client.mining_target   = e.coord
+                    client.mining_progress = e.progress
+                    client.mining_active   = e.active
+                    gui.gui_set_mining(&client.gui, e.active, e.progress)
+                }
+
+            case net_adapter.Event_Block_Delta:
+                world_client.apply_block_delta(&client.world, &client.render_state, e.coord, e.new_block)
+
+            case net_adapter.Event_Block_Batch_Delta:
+                for d in e.deltas {
+                    world_client.apply_block_delta(&client.world, &client.render_state, d.coord, d.new_block)
+                }
+
+            case net_adapter.Event_Chest_Open:
+                op_apply_chest_open(&client.open_chest, e)
+                tmp_slots := make([]gui.Slot_Data, len(e.slots), context.temp_allocator)
+                for s, i in e.slots {
+                    tmp_slots[i] = {s.item_id, s.count, s.durability, s.meta}
+                }
+                gui.gui_set_chest_open(&client.gui, true, e.is_paired, tmp_slots)
+                gui.gui_set_inventory_open(&client.gui, true)
+
+            case net_adapter.Event_Chest_Slot_Update:
+                if client.open_chest.valid && client.open_chest.coord == e.coord {
+                    if int(e.chest_slot) < client.open_chest.slot_cnt {
+                        client.open_chest.slots[e.chest_slot] = e.item
+                        gui.gui_set_chest_slot(&client.gui, int(e.chest_slot), {
+                            e.item.item_id, e.item.count, e.item.durability, e.item.meta,
+                        })
+                    }
+                }
+
+            case net_adapter.Event_Entity_Materia_Sync:
+                mem_remote_entity_set_materia(client, e.entity_id, e.kind_mask, e.materia)
+
+            case net_adapter.Event_Entity_Morphology_Sync:
+                mem_remote_entity_set_soma(client, e.entity_id, e.soma)
+
+            case net_adapter.Event_Soul_State_Sync:
+                client.soul_state = e
+
+            case net_adapter.Event_Exercise_State:
+                if e.entity_id == client.player_entity_id {
+                    client.exercise_kind    = e.kind
+                    client.exercise_active  = e.active
+                    client.exercise_fatigue = e.fatigue
+                    gui.gui_set_exercise(&client.gui, e.active, e.kind, e.fatigue)
+                }
+
+            case net_adapter.Event_Training_Progress:
+                if e.entity_id == client.player_entity_id {
+                    client.exercise_fatigue = e.fatigue
+                }
+
+            case net_adapter.Event_Client_Frame_4D:
+                client.frame_4d = e
+
+            case net_adapter.Event_Chunk_4D_Data:
+                if e.coord.w == client.frame_4d.w_sheet {
+                    world_client.apply_chunk_packet(&client.world, &client.render_state, {e.coord.x, e.coord.y, e.coord.z}, e.blocks)
+                }
+                mem_free_net_chunk_blocks(e.blocks)
+
             case net_adapter.Event_Disconnected:
                 fmt.println("[client] Связь с сервером потеряна")
             }
@@ -516,10 +674,11 @@ apply_input_pre_render :: proc(client: ^Client) {
     orch_handle_flight_toggle(client, jump, now)
     stepped := orch_step_player_physics(client, wish, jump, descend, sprint, dt)
 
+    world_pos := physics.local_to_blocks(client.player_body.origin, client.player_body.pos)
+    eye_h     := client.phys_rules.eye_height if client.phys_rules.eye_height > 0 else EYE_HEIGHT
+
     {
         orch_prof_scope(&client.prof, .Entity_And_Cam)
-        world_pos := physics.local_to_blocks(client.player_body.origin, client.player_body.pos)
-        eye_h := client.phys_rules.eye_height if client.phys_rules.eye_height > 0 else EYE_HEIGHT
         cam_pos, render_rot := op_compute_camera_pose(world_pos, eye_h, client.player_rot, forward, client.camera_mode)
 
         client.render_state.camera.position      = {cam_pos.x, cam_pos.y, cam_pos.z, 0}
@@ -534,6 +693,65 @@ apply_input_pre_render :: proc(client: ^Client) {
                 pos_blocks = world_pos,
             })
         }
+    }
+
+    // --- Взаимодействие с блоками (копание / строительство / двери / сундуки) и упражнения ---
+    if !client.input.mouse.cursor_unlocked {
+        eye_pos := [3]f64{world_pos.x, world_pos.y + eye_h, world_pos.z}
+        dir     := [3]f64{f64(forward.x), f64(forward.y), f64(forward.z)}
+        hit, hit_coord, hit_face := world_client.raycast_solid_block(&client.world, eye_pos, dir, 5.5)
+
+        if hit {
+            scale := gui.op_effective_scale(&client.gui)
+            vw, vh := gui.op_calc_virtual_screen(f32(client.render_state.vk.extent.width), f32(client.render_state.vk.extent.height), scale)
+            if frect, fok := op_project_block_face(client.render_state.camera, client.render_state.window.aspect, vw, vh, hit_coord, hit_face); fok {
+                gui.gui_set_target_rect(&client.gui, true, frect)
+            } else {
+                gui.gui_set_target_rect(&client.gui, false)
+            }
+        } else {
+            gui.gui_set_target_rect(&client.gui, false)
+        }
+
+        if hit && client.input.mouse.left_down {
+            net_adapter.io_box_send(&client.net, net_adapter.Cmd_Block_Action{
+                action     = 0, // Mine_Tick
+                coord      = hit_coord,
+                face       = hit_face,
+                yaw_facing = op_yaw_to_facing4(forward),
+                dt         = clamp(f32(dt), 0.001, 0.25),
+            })
+        } else if (!hit || !client.input.mouse.left_down) && client.mining_active {
+            client.mining_active   = false
+            client.mining_progress = 0
+            gui.gui_set_mining(&client.gui, false, 0)
+        }
+
+        if hit && client.input.mouse.right_pressed {
+            held_place     := op_held_place_block(client)
+            is_interactive := op_is_interactive_block_at(&client.world, &client.blocks_state, hit_coord)
+            act: u8 = 2 if (sprint || is_interactive || held_place == 0) else 1
+            net_adapter.io_box_send(&client.net, net_adapter.Cmd_Block_Action{
+                action     = act,
+                coord      = hit_coord,
+                face       = hit_face,
+                yaw_facing = op_yaw_to_facing4(forward),
+                dt         = 0,
+            })
+        }
+
+        g_down := input.op_input_key_down(&client.input, glfw.KEY_G)
+        if g_down && !client.exercise_key_prev {
+            net_adapter.io_box_send(&client.net, net_adapter.Cmd_Exercise_Command{
+                kind  = 5 if sprint else 1, // Aether_Breathing / Push_Ups
+                start = !client.exercise_active,
+            })
+        }
+        client.exercise_key_prev = g_down
+    } else if client.mining_active {
+        client.mining_active   = false
+        client.mining_progress = 0
+        gui.gui_set_mining(&client.gui, false, 0)
     }
 }
 

@@ -135,12 +135,20 @@ gui_step_input :: proc(state: ^Gui_State, r: ^render.State, inp: ^input.Input_St
 
     op_process_input(state, vw, vh, gui_inp)
 
-    if hotkey_slot >= 0 && int(state.model.selected_slot) != hotkey_slot {
-        state.model.selected_slot = u8(hotkey_slot)
-        append(&state.events, Gui_Event{
-            kind     = .Select_Hotbar_Slot,
-            src_slot = u16(hotkey_slot),
-        })
+    if hotkey_slot >= 0 {
+        hot, has_hot := op_find_ext_by_kind(&state.model, EXT_KIND_HOTBAR)
+        cnt := int(hot.slot_count) if (has_hot && hot.slot_count > 0) else INVENTORY_HOTBAR_SLOTS
+        if hotkey_slot < cnt && int(state.model.selected_local) != hotkey_slot {
+            state.model.selected_slot  = u8(hotkey_slot)
+            state.model.selected_local = u16(hotkey_slot)
+            if has_hot {
+                state.model.selected_ext  = hot.id
+                state.model.selected_flat = i32(hot.slot_offset) + i32(hotkey_slot)
+            } else {
+                state.model.selected_flat = i32(hotkey_slot)
+            }
+            append(&state.events, Gui_Event{kind = .Select_Hotbar_Slot, src_slot = u16(hotkey_slot)})
+        }
     }
 
     op_apply_default_events(state, inp)

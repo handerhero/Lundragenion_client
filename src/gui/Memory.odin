@@ -16,6 +16,10 @@ gui_init :: proc(state: ^Gui_State, layout_path: string = DEFAULT_LAYOUT_PATH) -
         pressed_idx  = -1,
         hovered_slot = -1,
         held_slot    = -1,
+        hovered_chest_slot      = -1,
+        held_chest_slot         = -1,
+        last_hovered_chest_slot = -1,
+        last_held_chest_slot    = -1,
     }
     fs.Init(&state.font, 512, 512, .TOPLEFT)
     font_candidates := [?]string{

@@ -9,6 +9,51 @@ import "engine_math"
 import "input"
 import "physics"
 import "render"
+import ck "chunk"
+import ct "contracts"
+import "world_client"
+import "registers"
+import "net_adapter"
+
+
+op_project_block_face :: proc(
+cam: render.Camera,
+aspect: f32,
+vw, vh: f32,
+coord: [4]i64,
+face: u8,
+) -> (rect: [4]f32, ok: bool) {
+    vp := render.op_compute_view_proj(cam, aspect)
+    cx, cy, cz := f64(coord[0]), f64(coord[1]), f64(coord[2])
+
+    corners: [4][3]f64
+    switch face {
+    case 0: corners = {{cx, cy, cz}, {cx, cy+1, cz}, {cx, cy+1, cz+1}, {cx, cy, cz+1}}             // -X
+    case 1: corners = {{cx+1, cy, cz}, {cx+1, cy+1, cz}, {cx+1, cy+1, cz+1}, {cx+1, cy, cz+1}}     // +X
+    case 2: corners = {{cx, cy, cz}, {cx+1, cy, cz}, {cx+1, cy, cz+1}, {cx, cy, cz+1}}             // -Y
+    case 3: corners = {{cx, cy+1, cz}, {cx+1, cy+1, cz}, {cx+1, cy+1, cz+1}, {cx, cy+1, cz+1}}     // +Y
+    case 4: corners = {{cx, cy, cz}, {cx+1, cy, cz}, {cx+1, cy+1, cz}, {cx, cy+1, cz}}             // -Z
+    case:   corners = {{cx, cy, cz+1}, {cx+1, cy, cz+1}, {cx+1, cy+1, cz+1}, {cx, cy+1, cz+1}}     // +Z
+    }
+
+    min_x, min_y := f32(1e9), f32(1e9)
+    max_x, max_y := f32(-1e9), f32(-1e9)
+    for c in corners {
+        rel := [4]f32{
+            f32(c.x - cam.position.x),
+            f32(c.y - cam.position.y),
+            f32(c.z - cam.position.z),
+            1.0,
+        }
+        clip := vp * rel
+        if clip.w <= 0.05 do return {}, false
+        sx := ((clip.x / clip.w) * 0.5 + 0.5) * vw
+        sy := ((clip.y / clip.w) * 0.5 + 0.5) * vh
+        min_x = min(min_x, sx); min_y = min(min_y, sy)
+        max_x = max(max_x, sx); max_y = max(max_y, sy)
+    }
+    return {min_x, min_y, max(f32(4), max_x - min_x), max(f32(4), max_y - min_y)}, true
+}
 
 
 op_32_to_hex :: proc "contextless" (pub: [32]u8, dst: []u8) -> string {
@@ -75,6 +120,85 @@ op_yaw_to_facing4 :: proc "contextless" (fwd: [4]f32) -> u8 {
     }
     return 2 if fwd.z >= 0 else 0     // South (+Z) / North (-Z)
 }
+
+op_held_place_block :: proc "contextless" (client: ^Client) -> u16 {
+    if client == nil || len(client.inv_slots) == 0 do return 0
+
+    flat := -1
+    for e in client.inv_extensions {
+        if e.id == client.inv_selected_ext && client.inv_selected_local < e.slot_count {
+            flat = int(e.slot_offset) + int(client.inv_selected_local)
+            break
+        }
+    }
+    if flat < 0 {
+        for e in client.inv_extensions {
+            if e.kind == 0 && e.slot_count > 0 { // Hotbar
+                flat = int(e.slot_offset) + int(client.inv_selected_local % e.slot_count)
+                break
+            }
+        }
+    }
+    if flat < 0 || flat >= len(client.inv_slots) do return 0
+    item_id := client.inv_slots[flat].item_id
+    if item_id == 0 do return 0
+    if def, ok := client.item_defs[item_id]; ok {
+        return def.place_block
+    }
+    return 0
+}
+
+@(private = "file")
+op_str_contains_ci :: proc "contextless" (haystack, needle: string) -> bool {
+    if len(needle) == 0 || len(haystack) < len(needle) do return false
+    to_lower :: #force_inline proc "contextless" (c: u8) -> u8 {
+        return c + ('a' - 'A') if (c >= 'A' && c <= 'Z') else c
+    }
+    for i in 0 ..= len(haystack) - len(needle) {
+        match := true
+        for j in 0 ..< len(needle) {
+            if to_lower(haystack[i + j]) != to_lower(needle[j]) {
+                match = false
+                break
+            }
+        }
+        if match do return true
+    }
+    return false
+}
+
+op_is_interactive_block_at :: proc(wc: ^world_client.World_Client, bs: ^registers.Blocks_State, coord: [4]i64) -> bool {
+    cc := ck.Chunk_Coord{
+        i32(coord[0] >> ct.CHUNK_SHIFT),
+        i32(coord[1] >> ct.CHUNK_SHIFT),
+        i32(coord[2] >> ct.CHUNK_SHIFT),
+    }
+    hdr := ck.chunk_find(&wc.chunks, cc)
+    if hdr == nil do return false
+    blk := ck.chunk_get_block(hdr, int(coord[0] & ct.CHUNK_MASK), int(coord[1] & ct.CHUNK_MASK), int(coord[2] & ct.CHUNK_MASK))
+    if blk == 0 do return false
+    name := registers.id_name(&bs.blocks.ids, blk)
+    return op_str_contains_ci(name, "chest") ||
+    op_str_contains_ci(name, "door") ||
+    op_str_contains_ci(name, "crucible")
+}
+
+op_apply_chest_open :: proc "contextless" (dst: ^Open_Chest_View, e: net_adapter.Event_Chest_Open) {
+    dst.valid     = true
+    dst.coord     = e.coord
+    dst.kind      = e.kind
+    dst.is_paired = e.is_paired
+    n := min(len(e.slots), len(dst.slots))
+    dst.slot_cnt = n
+    for i in 0 ..< n do dst.slots[i] = e.slots[i]
+}
+
+op_remote_entity_move :: proc "contextless" (client: ^Client, id: u32, pos: [3]f64) {
+    if re, ok := &client.remote_entities[id]; ok {
+        re.pos_blocks = pos
+    }
+}
+
 
 op_prof_record :: proc "contextless" (p: ^Profiler, sec: Prof_Section, d: time.Duration) {
     e := &p.entries[sec]

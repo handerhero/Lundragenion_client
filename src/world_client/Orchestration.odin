@@ -631,7 +631,7 @@ max_dist: f64 = 5.5,
         }
         if hdr := ck.chunk_find(&wc.chunks, cc); hdr != nil {
             blk := ck.chunk_get_block(hdr, int(bx & ct.CHUNK_MASK), int(by & ct.CHUNK_MASK), int(bz & ct.CHUNK_MASK))
-            if blk != 0 {
+            if blk != 0 && blk != wc.blocks.core_ids.water {
                 return true, {bx, by, bz, 0}, last_face
             }
         }

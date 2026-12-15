@@ -165,6 +165,573 @@ op_stat_ratio :: proc "contextless" (m: ^Gui_Model, stat: Stat_Binding) -> f32 {
 
 // --- Hit-testing и обработка кликов ---
 
+op_find_ext_by_kind :: proc "contextless" (m: ^Gui_Model, kind: u8) -> (Gui_Ext_View, bool) {
+    for i in 0 ..< int(m.ext_count) {
+        if m.exts[i].kind == kind do return m.exts[i], true
+    }
+    return {}, false
+}
+
+op_resolve_selected_flat :: proc "contextless" (m: ^Gui_Model) -> i32 {
+    for i in 0 ..< int(m.ext_count) {
+        e := m.exts[i]
+        if e.id == m.selected_ext && m.selected_local < e.slot_count {
+            return i32(e.slot_offset) + i32(m.selected_local)
+        }
+    }
+    if hot, ok := op_find_ext_by_kind(m, EXT_KIND_HOTBAR); ok && hot.slot_count > 0 {
+        return i32(hot.slot_offset) + i32(m.selected_local % hot.slot_count)
+    }
+    return i32(m.selected_slot)
+}
+
+@(private = "file")
+op_dyn_ext_layout :: proc "contextless" (m: ^Gui_Model, idx: int, sw, sh: f32) -> (panel_rect: [4]f32, grid_x, grid_y: f32, cols: int, visible: bool) {
+    e := m.exts[idx]
+    if e.slot_cap == 0 do return {}, 0, 0, 1, false
+
+    cx := sw * 0.5
+    cy := sh * 0.5
+
+    switch e.kind {
+    case EXT_KIND_MAIN:
+        cols = 9
+        w := f32(cols) * DYN_SLOT_SZ + f32(cols - 1) * DYN_SLOT_GAP + 16
+        rows := (int(e.slot_cap) + cols - 1) / cols
+        h := f32(rows) * DYN_SLOT_SZ + f32(max(1, rows) - 1) * DYN_SLOT_GAP + 30
+        panel_rect = {cx - w * 0.5, cy - 115, w, h}
+    case EXT_KIND_HOTBAR:
+        cols = 9
+        w := f32(cols) * DYN_SLOT_SZ + f32(cols - 1) * DYN_SLOT_GAP + 16
+        panel_rect = {cx - w * 0.5, cy + 68, w, DYN_SLOT_SZ + 30}
+    case EXT_KIND_BP_STORAGE:
+        if e.slot_count == 0 do return {}, 0, 0, 1, false
+        cols = 9
+        w := f32(cols) * DYN_SLOT_SZ + f32(cols - 1) * DYN_SLOT_GAP + 16
+        rows := (int(e.slot_count) + cols - 1) / cols
+        h := f32(rows) * DYN_SLOT_SZ + f32(max(1, rows) - 1) * DYN_SLOT_GAP + 30
+        panel_rect = {cx - w * 0.5, cy + 150, w, h}
+    case EXT_KIND_BODY:
+        cols = 2
+        rows := (int(e.slot_cap) + 1) / 2
+        panel_rect = {cx - 355, cy - 190, 118, f32(rows) * (DYN_SLOT_SZ + DYN_SLOT_GAP) + 32}
+    case EXT_KIND_ARTIFACT:
+        cols = 2
+        rows := (int(e.slot_cap) + 1) / 2
+        panel_rect = {cx - 355, cy + 35, 118, f32(rows) * (DYN_SLOT_SZ + DYN_SLOT_GAP) + 32}
+    case EXT_KIND_BP_EQUIP:
+        cols = 2
+        panel_rect = {cx - 225, cy + 150, 118, DYN_SLOT_SZ + 32}
+    case EXT_KIND_CRAFT_INPUT:
+        cols = 4
+        w := f32(cols) * DYN_SLOT_SZ + f32(cols - 1) * DYN_SLOT_GAP + 16
+        panel_rect = {cx + 232, cy - 115, w, DYN_SLOT_SZ + 92}
+    case:
+        cols = min(int(e.slot_cap), 6)
+        rows := (int(e.slot_cap) + max(1, cols) - 1) / max(1, cols)
+        w := f32(cols) * DYN_SLOT_SZ + f32(max(1, cols) - 1) * DYN_SLOT_GAP + 16
+        h := f32(rows) * DYN_SLOT_SZ + f32(max(1, rows) - 1) * DYN_SLOT_GAP + 30
+        panel_rect = {cx + 232, cy + 40, w, h}
+    }
+    return panel_rect, panel_rect[0] + 8, panel_rect[1] + 24, max(1, cols), true
+}
+
+@(private = "file")
+op_dyn_chest_layout :: proc "contextless" (m: ^Gui_Model, sw, sh: f32) -> (panel_rect: [4]f32, grid_x, grid_y: f32, cols: int) {
+    cols = 9
+    rows := (int(m.chest_slot_count) + cols - 1) / cols
+    w := f32(cols) * DYN_SLOT_SZ + f32(cols - 1) * DYN_SLOT_GAP + 16
+    h := f32(rows) * DYN_SLOT_SZ + f32(max(1, rows) - 1) * DYN_SLOT_GAP + 30
+    panel_rect = {sw * 0.5 - w * 0.5, sh * 0.5 - 125 - h, w, h}
+    return panel_rect, panel_rect[0] + 8, panel_rect[1] + 24, cols
+}
+
+@(private = "file")
+op_dyn_artifice_buttons :: proc "contextless" (m: ^Gui_Model, sw, sh: f32) -> (preview_r, craft_r: [4]f32, ok: bool) {
+    for i in 0 ..< int(m.ext_count) {
+        if m.exts[i].kind != EXT_KIND_CRAFT_INPUT do continue
+        pr, gx, gy, _, vis := op_dyn_ext_layout(m, i, sw, sh)
+        if !vis do return {}, {}, false
+        bw := (pr[2] - 24) * 0.5
+        by := gy + DYN_SLOT_SZ + 8
+        return {gx, by, bw, 28}, {gx + bw + 8, by, bw, 28}, true
+    }
+    return {}, {}, false
+}
+
+@(private = "file")
+op_hit_test_dynamic :: proc "contextless" (
+m: ^Gui_Model, sw, sh, px, py: f32,
+) -> (slot_idx: int, chest_slot: int, art_btn: int, inside_panel: bool) {
+    slot_idx   = -1
+    chest_slot = -1
+    art_btn    = 0
+
+    if prev_r, craft_r, has_art := op_dyn_artifice_buttons(m, sw, sh); has_art {
+        if op_point_in_rect(px, py, prev_r)  do return -1, -1, 1, true
+        if op_point_in_rect(px, py, craft_r) do return -1, -1, 2, true
+    }
+
+    if m.chest_open && m.chest_slot_count > 0 {
+        pr, gx, gy, cols := op_dyn_chest_layout(m, sw, sh)
+        if op_point_in_rect(px, py, pr) {
+            inside_panel = true
+            for i in 0 ..< int(m.chest_slot_count) {
+                col := f32(i % cols)
+                row := f32(i / cols)
+                sr := [4]f32{gx + col * (DYN_SLOT_SZ + DYN_SLOT_GAP), gy + row * (DYN_SLOT_SZ + DYN_SLOT_GAP), DYN_SLOT_SZ, DYN_SLOT_SZ}
+                if op_point_in_rect(px, py, sr) do return -1, i, 0, true
+            }
+        }
+    }
+
+    for idx in 0 ..< int(m.ext_count) {
+        pr, gx, gy, cols, vis := op_dyn_ext_layout(m, idx, sw, sh)
+        if !vis || !op_point_in_rect(px, py, pr) do continue
+        inside_panel = true
+        e := m.exts[idx]
+        for i in 0 ..< int(e.slot_count) { // Только открытые слоты кликабельны!
+            flat := int(e.slot_offset) + i
+            if flat >= int(m.slot_count) do break
+            col := f32(i % cols)
+            row := f32(i / cols)
+            sr := [4]f32{gx + col * (DYN_SLOT_SZ + DYN_SLOT_GAP), gy + row * (DYN_SLOT_SZ + DYN_SLOT_GAP), DYN_SLOT_SZ, DYN_SLOT_SZ}
+            if op_point_in_rect(px, py, sr) do return flat, -1, 0, true
+        }
+    }
+    return
+}
+
+op_hit_test :: proc(state: ^Gui_State, sw, sh, px, py: f32) -> (widget_idx: int, slot_idx: int) {
+    hot, has_hot := op_find_ext_by_kind(&state.model, EXT_KIND_HOTBAR)
+    for i := len(state.widgets) - 1; i >= 0; i -= 1 {
+        w := &state.widgets[i]
+        if !op_is_widget_visible(w, &state.model) do continue
+        if state.model.inventory_open && state.model.ext_count > 0 && w.visible_when == .Inventory_Open && w.kind == .Slot_Grid {
+            continue
+        }
+        rect := op_resolve_rect(w, sw, sh)
+        if !op_point_in_rect(px, py, rect) do continue
+
+        if w.kind == .Slot_Grid {
+            s := op_slot_at(w, rect, px, py)
+            if s >= 0 {
+                if has_hot && w.visible_when == .Hud {
+                    local := s - int(w.start_slot)
+                    if local >= 0 && local < int(hot.slot_count) {
+                        return i, int(hot.slot_offset) + local
+                    }
+                }
+                return i, s
+            }
+        } else if w.kind == .Button || w.kind == .Panel {
+            return i, -1
+        }
+    }
+    return -1, -1
+}
+
+op_process_input :: proc(state: ^Gui_State, sw, sh: f32, inp: Gui_Input) {
+    clear(&state.events)
+
+    if !state.model.menu_open && inp.scroll_y != 0 {
+        dir := -1 if inp.scroll_y > 0 else 1
+        hot, has_hot := op_find_ext_by_kind(&state.model, EXT_KIND_HOTBAR)
+        cnt := int(hot.slot_count) if (has_hot && hot.slot_count > 0) else INVENTORY_HOTBAR_SLOTS
+        next := (int(state.model.selected_local) + dir + cnt) % cnt
+        state.model.selected_slot  = u8(next)
+        state.model.selected_local = u16(next)
+        if has_hot {
+            state.model.selected_ext  = hot.id
+            state.model.selected_flat = i32(hot.slot_offset) + i32(next)
+        } else {
+            state.model.selected_flat = i32(next)
+        }
+        append(&state.events, Gui_Event{kind = .Select_Hotbar_Slot, src_slot = u16(next)})
+    }
+
+    if !inp.cursor_active {
+        state.hovered_idx        = -1
+        state.pressed_idx        = -1
+        state.hovered_slot       = -1
+        state.hovered_chest_slot = -1
+        return
+    }
+
+    // При открытом инвентаре и наличии динамических расширений обрабатываем динамические панели
+    if state.model.inventory_open && !state.model.menu_open && state.model.ext_count > 0 {
+        hit_s, hit_c, art_btn, inside_dyn := op_hit_test_dynamic(&state.model, sw, sh, inp.cursor_x, inp.cursor_y)
+        state.hovered_idx        = -1
+        state.hovered_slot       = hit_s
+        state.hovered_chest_slot = hit_c
+
+        if inp.left_pressed {
+            if art_btn == 1 {
+                append(&state.events, Gui_Event{kind = .Artifice_Preview})
+            } else if art_btn == 2 {
+                append(&state.events, Gui_Event{kind = .Artifice_Craft})
+            } else if hit_c >= 0 {
+                if state.held_slot >= 0 {
+                    append(&state.events, Gui_Event{
+                        kind = .Chest_Transfer, src_slot = u16(hit_c), dst_slot = u16(state.held_slot), count = 0,
+                    })
+                    state.held_slot = -1
+                } else if state.held_chest_slot < 0 {
+                    if state.model.chest_slots[hit_c].item_id != 0 {
+                        state.held_chest_slot = hit_c
+                    }
+                } else {
+                    state.held_chest_slot = -1
+                }
+            } else if hit_s >= 0 {
+                if state.held_chest_slot >= 0 {
+                    append(&state.events, Gui_Event{
+                        kind = .Chest_Transfer, src_slot = u16(state.held_chest_slot), dst_slot = u16(hit_s), count = 1,
+                    })
+                    state.held_chest_slot = -1
+                } else if state.held_slot < 0 {
+                    if state.model.slots[hit_s].item_id != 0 {
+                        state.held_slot = hit_s
+                    }
+                } else {
+                    if state.held_slot != hit_s {
+                        append(&state.events, Gui_Event{
+                            kind = .Inventory_Swap_Or_Merge, src_slot = u16(state.held_slot), dst_slot = u16(hit_s),
+                        })
+                    }
+                    state.held_slot = -1
+                }
+            } else if state.held_slot >= 0 && !inside_dyn {
+                append(&state.events, Gui_Event{kind = .Inventory_Drop, src_slot = u16(state.held_slot), count = 0})
+                state.held_slot = -1
+            } else {
+                state.held_chest_slot = -1
+            }
+        }
+
+        if inp.right_pressed && hit_s >= 0 {
+            if state.held_slot >= 0 && state.held_slot != hit_s {
+                append(&state.events, Gui_Event{
+                    kind = .Inventory_Split_Half, src_slot = u16(state.held_slot), dst_slot = u16(hit_s),
+                })
+                state.held_slot = -1
+            } else if state.held_slot < 0 && state.model.slots[hit_s].count >= 2 {
+                state.held_slot = hit_s
+            }
+        }
+
+        if !inp.left_down do state.pressed_idx = -1
+        return
+    }
+
+    state.hovered_chest_slot = -1
+    hit_w, hit_s := op_hit_test(state, sw, sh, inp.cursor_x, inp.cursor_y)
+    state.hovered_idx  = hit_w
+    state.hovered_slot = hit_s
+
+    if inp.left_pressed {
+        state.pressed_idx = hit_w
+        if hit_s >= 0 {
+            if hot, ok := op_find_ext_by_kind(&state.model, EXT_KIND_HOTBAR); ok &&
+            hit_s >= int(hot.slot_offset) && hit_s < int(hot.slot_offset) + int(hot.slot_count) {
+                loc := hit_s - int(hot.slot_offset)
+                state.model.selected_ext   = hot.id
+                state.model.selected_local = u16(loc)
+                state.model.selected_slot  = u8(loc)
+                state.model.selected_flat  = i32(hit_s)
+                append(&state.events, Gui_Event{kind = .Select_Hotbar_Slot, src_slot = u16(loc)})
+            }
+        } else if hit_w >= 0 && state.widgets[hit_w].kind == .Button {
+            append(&state.events, Gui_Event{kind = .Button_Click, action = state.widgets[hit_w].action})
+        }
+    }
+    if !inp.left_down do state.pressed_idx = -1
+}
+
+@(private = "file")
+op_draw_slot_item :: proc(state: ^Gui_State, sr: [4]f32, item: Slot_Data, is_hovered, is_held, is_selected, is_locked: bool, label_hint := "") {
+    bg := [4]f32{0.05, 0.05, 0.07, 0.75} if is_locked else ([4]f32{0.26, 0.29, 0.36, 0.95} if is_hovered else [4]f32{0.11, 0.12, 0.16, 0.92})
+    op_push_rect_scaled(state, sr, bg)
+
+    border := [4]f32{0.22, 0.22, 0.26, 0.8} if is_locked else [4]f32{0.35, 0.38, 0.46, 0.95}
+    bw := f32(1.5)
+    if is_held {
+        border = {1.0, 0.85, 0.2, 1.0}; bw = 2.5
+    } else if is_selected {
+        border = {1.0, 1.0, 1.0, 1.0}; bw = 2.5
+    } else if item.meta > 0 && item.item_id != 0 {
+        border = {0.95, 0.72, 0.25, 1.0}; bw = 2.0
+    }
+    op_push_border_scaled(state, sr, border, bw)
+
+    if is_locked {
+        op_push_text(state, sr[0] + sr[2] * 0.5, sr[1] + sr[3] * 0.5, 12, "X", {0.45, 0.45, 0.5, 0.8})
+        return
+    }
+    if item.item_id == 0 || item.count == 0 {
+        if len(label_hint) > 0 {
+            op_push_text(state, sr[0] + sr[2] * 0.5, sr[1] + sr[3] * 0.5, 10, label_hint, {0.55, 0.58, 0.65, 0.7})
+        }
+        return
+    }
+
+    pad := f32(6)
+    icon_rect := [4]f32{sr[0] + pad, sr[1] + pad, sr[2] - 2 * pad, sr[3] - 2 * pad}
+    op_push_rect_scaled(state, icon_rect, {1, 1, 1, 1}, u32(item.item_id) * 6)
+
+    if item.durability > 0 {
+        bar_rect := [4]f32{sr[0] + 4, sr[1] + sr[3] - 6, sr[2] - 8, 3}
+        op_push_rect_scaled(state, bar_rect, {0.2, 0.85, 0.4, 0.95})
+    } else if item.count > 1 {
+        fill := math.clamp(f32(item.count) / 64.0, f32(0.08), f32(1.0))
+        bar_rect := [4]f32{sr[0] + 4, sr[1] + sr[3] - 6, (sr[2] - 8) * fill, 3}
+        op_push_rect_scaled(state, bar_rect, {0.9, 0.95, 1.0, 0.9})
+        cnt := fmt.tprintf("%d", item.count)
+        op_push_text(state, sr[0] + sr[2] - 4, sr[1] + sr[3] - 4, 13, cnt, {1, 1, 1, 1}, .RIGHT, .BOTTOM)
+    }
+}
+
+@(private = "file")
+op_emit_dynamic_inventory :: proc(state: ^Gui_State, sw, sh: f32, inp: Gui_Input) {
+    m := &state.model
+    op_push_rect_scaled(state, {0, 0, sw, sh}, {0.02, 0.03, 0.05, 0.55})
+
+    body_hints := [7]string{"Гол", "Торс", "Рук", "Ног", "Ступ", "Осн", "Доп"}
+    titles := EXT_KIND_TITLES
+
+    // 1. Все расширения динамического инвентаря
+    for idx in 0 ..< int(m.ext_count) {
+        pr, gx, gy, cols, vis := op_dyn_ext_layout(m, idx, sw, sh)
+        if !vis do continue
+        e := m.exts[idx]
+        title := titles[e.kind] if int(e.kind) < len(titles) else "Слоты"
+
+        op_push_rect_scaled(state, pr, {0.09, 0.10, 0.13, 0.94})
+        op_push_border_scaled(state, pr, {0.35, 0.39, 0.48, 0.95}, 1.5)
+        op_push_text(state, pr[0] + 10, pr[1] + 12, 13, title, {0.92, 0.94, 0.98, 1.0}, .LEFT, .MIDDLE)
+
+        for i in 0 ..< int(e.slot_cap) {
+            col := f32(i % cols)
+            row := f32(i / cols)
+            sr := [4]f32{gx + col * (DYN_SLOT_SZ + DYN_SLOT_GAP), gy + row * (DYN_SLOT_SZ + DYN_SLOT_GAP), DYN_SLOT_SZ, DYN_SLOT_SZ}
+            locked := i >= int(e.slot_count)
+            flat := int(e.slot_offset) + i
+            item := m.slots[flat] if (!locked && flat < int(m.slot_count)) else Slot_Data{}
+            hint := body_hints[i] if (e.kind == EXT_KIND_BODY && i < len(body_hints)) else ""
+            op_draw_slot_item(state, sr, item,
+            !locked && state.hovered_slot == flat,
+            !locked && state.held_slot == flat,
+            !locked && int(m.selected_flat) == flat,
+            locked, hint)
+        }
+    }
+
+    // 2. Кнопки и шанс для Тигля (Craft_Input)
+    if prev_r, craft_r, has_art := op_dyn_artifice_buttons(m, sw, sh); has_art {
+        pcol := [4]f32{0.24, 0.32, 0.44, 0.95} if op_point_in_rect(inp.cursor_x, inp.cursor_y, prev_r) else [4]f32{0.16, 0.21, 0.30, 0.95}
+        ccol := [4]f32{0.26, 0.44, 0.30, 0.95} if op_point_in_rect(inp.cursor_x, inp.cursor_y, craft_r) else [4]f32{0.18, 0.30, 0.21, 0.95}
+        op_push_rect_scaled(state, prev_r, pcol)
+        op_push_border_scaled(state, prev_r, {0.45, 0.55, 0.72, 1.0}, 1.5)
+        op_push_text(state, prev_r[0] + prev_r[2] * 0.5, prev_r[1] + prev_r[3] * 0.5, 13, "Превью", {1, 1, 1, 1})
+
+        op_push_rect_scaled(state, craft_r, ccol)
+        op_push_border_scaled(state, craft_r, {0.45, 0.72, 0.52, 1.0}, 1.5)
+        op_push_text(state, craft_r[0] + craft_r[2] * 0.5, craft_r[1] + craft_r[3] * 0.5, 13, "Синтез", {1, 1, 1, 1})
+
+        if m.artifice_has_rep {
+            info := fmt.tprintf("Шанс: %.0f%% | Исход: %d", m.artifice_prob * 100.0, m.artifice_outcome)
+            op_push_text(state, prev_r[0], prev_r[1] + 40, 12, info, {0.85, 0.92, 1.0, 1.0}, .LEFT, .MIDDLE)
+        }
+    }
+
+    // 3. Панель открытого сундука
+    if m.chest_open && m.chest_slot_count > 0 {
+        pr, gx, gy, cols := op_dyn_chest_layout(m, sw, sh)
+        op_push_rect_scaled(state, pr, {0.11, 0.09, 0.08, 0.95})
+        op_push_border_scaled(state, pr, {0.58, 0.46, 0.32, 0.95}, 1.5)
+        ctitle := "Двойной сундук" if m.chest_paired else "Сундук"
+        op_push_text(state, pr[0] + 10, pr[1] + 12, 13, ctitle, {0.96, 0.90, 0.80, 1.0}, .LEFT, .MIDDLE)
+        for i in 0 ..< int(m.chest_slot_count) {
+            col := f32(i % cols)
+            row := f32(i / cols)
+            sr := [4]f32{gx + col * (DYN_SLOT_SZ + DYN_SLOT_GAP), gy + row * (DYN_SLOT_SZ + DYN_SLOT_GAP), DYN_SLOT_SZ, DYN_SLOT_SZ}
+            op_draw_slot_item(state, sr, m.chest_slots[i], state.hovered_chest_slot == i, state.held_chest_slot == i, false, false)
+        }
+    }
+
+    // 4. Сводка характеристик персонажа
+    sr_panel := [4]f32{sw * 0.5 - 355, sh * 0.5 + 150, 122, 92}
+    op_push_rect_scaled(state, sr_panel, {0.08, 0.09, 0.12, 0.92})
+    op_push_border_scaled(state, sr_panel, {0.32, 0.36, 0.44, 0.9}, 1.2)
+    op_push_text(state, sr_panel[0] + 8, sr_panel[1] + 14, 12, fmt.tprintf("Броня: %.1f", m.sheet_armor), {0.9, 0.95, 1, 1}, .LEFT)
+    op_push_text(state, sr_panel[0] + 8, sr_panel[1] + 32, 12, fmt.tprintf("Сила:  %.1f", m.sheet_melee), {0.9, 0.95, 1, 1}, .LEFT)
+    op_push_text(state, sr_panel[0] + 8, sr_panel[1] + 50, 12, fmt.tprintf("Коп.:  %.1fx", m.sheet_dig_power), {0.9, 0.95, 1, 1}, .LEFT)
+    op_push_text(state, sr_panel[0] + 8, sr_panel[1] + 68, 12, fmt.tprintf("Мана:  %.1f", m.sheet_mana_cond), {0.8, 0.9, 1, 1}, .LEFT)
+
+    // 5. Подсказка на наведённом слоте
+    tip_item := Slot_Data{}
+    if state.hovered_slot >= 0 && state.hovered_slot < int(m.slot_count) {
+        tip_item = m.slots[state.hovered_slot]
+    } else if state.hovered_chest_slot >= 0 && state.hovered_chest_slot < int(m.chest_slot_count) {
+        tip_item = m.chest_slots[state.hovered_chest_slot]
+    }
+    if tip_item.item_id != 0 {
+        iname := fmt.tprintf("Item #%d", tip_item.item_id)
+        if int(tip_item.item_id) < GUI_MAX_ITEM_NAMES && state.item_names_len[tip_item.item_id] > 0 {
+            iname = string(state.item_names_buf[tip_item.item_id][:state.item_names_len[tip_item.item_id]])
+        }
+        tip_txt := fmt.tprintf("%s (x%d)", iname, tip_item.count)
+        tw := max(f32(140), f32(len(tip_txt)) * 7.5 + 16)
+        tr := [4]f32{inp.cursor_x + 14, inp.cursor_y - 26, tw, 24}
+        op_push_rect_scaled(state, tr, {0.04, 0.05, 0.08, 0.96})
+        op_push_border_scaled(state, tr, {0.55, 0.60, 0.72, 1.0}, 1.2)
+        op_push_text(state, tr[0] + 8, tr[1] + 12, 12, tip_txt, {1, 1, 1, 1}, .LEFT)
+    }
+}
+
+op_emit_all_commands :: proc(state: ^Gui_State, screen_w, screen_h: f32, inp: Gui_Input) {
+    clear(&state.commands)
+
+    // 1. Подсветка цели и анимация копания на HUD (до виджетов)
+    if !state.model.menu_open && !state.model.inventory_open {
+        if state.model.target_active {
+            tr := state.model.target_rect
+            op_push_border_scaled(state, tr, {1.0, 1.0, 1.0, 0.55}, 1.5)
+            if state.model.mining_active && state.model.mining_progress > 0 {
+                p := clamp(state.model.mining_progress, 0.0, 1.0)
+                // Сжимающийся/пульсирующий оверлей разрушения на грани блока
+                inset := (1.0 - p) * 0.42
+                ir := [4]f32{
+                    tr[0] + tr[2] * inset,
+                    tr[1] + tr[3] * inset,
+                    tr[2] * (1.0 - 2.0 * inset),
+                    tr[3] * (1.0 - 2.0 * inset),
+                }
+                op_push_rect_scaled(state, ir, {0.95, 0.35 + 0.55 * (1.0 - p), 0.15, 0.25 + 0.45 * p})
+                op_push_border_scaled(state, ir, {1.0, 0.85, 0.25, 0.9}, 2.0)
+            }
+        }
+    }
+
+    // 2. Виджеты из hud.json
+    for i in 0 ..< len(state.widgets) {
+        op_emit_widget(state, i, screen_w, screen_h)
+    }
+
+    // 3. Полоса прогресса копания под прицелом и статус упражнения
+    if !state.model.menu_open && !state.model.inventory_open {
+        if state.model.mining_active {
+            p := clamp(state.model.mining_progress, 0.0, 1.0)
+            bx := screen_w * 0.5 - 45
+            by := screen_h * 0.5 + 18
+            op_push_rect_scaled(state, {bx, by, 90, 7}, {0.06, 0.07, 0.10, 0.85})
+            op_push_rect_scaled(state, {bx + 1, by + 1, 88 * p, 5}, {0.95 - 0.65 * p, 0.35 + 0.60 * p, 0.20, 0.95})
+            op_push_border_scaled(state, {bx, by, 90, 7}, {0.7, 0.75, 0.85, 0.9}, 1.0)
+        }
+        if state.model.exercise_active {
+            txt := fmt.tprintf("Упражнение #%d | Усталость: %.0f%%", state.model.exercise_kind, state.model.exercise_fatigue * 100.0)
+            op_push_text(state, 16, screen_h - 80, 14, txt, {0.5, 0.95, 0.65, 1.0}, .LEFT, .MIDDLE)
+        }
+    }
+
+    // 4. Полный динамический инвентарь при открытии (E или сундук)
+    if state.model.inventory_open && !state.model.menu_open && state.model.ext_count > 0 {
+        op_emit_dynamic_inventory(state, screen_w, screen_h, inp)
+    }
+
+    // 5. Перетаскиваемый предмет под курсором
+    held_item := Slot_Data{}
+    if inp.cursor_active {
+        if state.held_slot >= 0 && state.held_slot < int(state.model.slot_count) {
+            held_item = state.model.slots[state.held_slot]
+        } else if state.held_chest_slot >= 0 && state.held_chest_slot < int(state.model.chest_slot_count) {
+            held_item = state.model.chest_slots[state.held_chest_slot]
+        }
+    }
+    if held_item.item_id != 0 && held_item.count > 0 {
+        op_push_rect_scaled(state, {inp.cursor_x - 18, inp.cursor_y - 18, 36, 36}, {1, 1, 1, 0.95}, u32(held_item.item_id) * 6)
+    }
+
+    op_emit_debug_overlay(state, screen_w)
+}
+
+gui_set_dynamic_inventory :: proc(state: ^Gui_State, sel_ext: u32, sel_local: u16, exts: []Gui_Ext_View, slots: []Slot_Data) {
+    m := &state.model
+    m.selected_ext   = sel_ext
+    m.selected_local = sel_local
+    state.held_slot       = -1
+    state.held_chest_slot = -1
+
+    ne := min(len(exts), GUI_MAX_EXTS)
+    m.ext_count = u16(ne)
+    for i in 0 ..< ne do m.exts[i] = exts[i]
+
+    ns := min(len(slots), GUI_MAX_SLOTS)
+    m.slot_count = u16(ns)
+    for i in 0 ..< GUI_MAX_SLOTS {
+        m.slots[i] = slots[i] if i < ns else Slot_Data{}
+    }
+
+    m.selected_flat = op_resolve_selected_flat(m)
+    if hot, ok := op_find_ext_by_kind(m, EXT_KIND_HOTBAR); ok && hot.slot_count > 0 {
+        m.selected_slot = u8(sel_local % hot.slot_count)
+    }
+}
+
+gui_set_item_name :: proc(state: ^Gui_State, item_id: u16, name: string) {
+    if int(item_id) >= GUI_MAX_ITEM_NAMES do return
+    n := min(len(name), GUI_ITEM_NAME_MAX)
+    if n > 0 do copy(state.item_names_buf[item_id][:n], transmute([]u8)name[:n])
+    state.item_names_len[item_id] = u8(n)
+}
+
+gui_set_chest_open :: proc(state: ^Gui_State, open, paired: bool, slots: []Slot_Data) {
+    m := &state.model
+    m.chest_open   = open
+    m.chest_paired = paired
+    state.held_chest_slot = -1
+    if !open {
+        m.chest_slot_count = 0
+        return
+    }
+    n := min(len(slots), GUI_MAX_CHEST_SLOTS)
+    m.chest_slot_count = u16(n)
+    for i in 0 ..< n do m.chest_slots[i] = slots[i]
+}
+
+gui_set_chest_slot :: proc(state: ^Gui_State, idx: int, item: Slot_Data) {
+    if idx < 0 || idx >= int(state.model.chest_slot_count) do return
+    state.model.chest_slots[idx] = item
+}
+
+gui_set_mining :: proc(state: ^Gui_State, active: bool, progress: f32) {
+    state.model.mining_active   = active
+    state.model.mining_progress = progress
+}
+
+gui_set_sheet :: proc(state: ^Gui_State, armor, melee, dig_power, mana_cond: f32, art_slots, bag_slots: u16) {
+    m := &state.model
+    m.sheet_armor     = armor
+    m.sheet_melee     = melee
+    m.sheet_dig_power = dig_power
+    m.sheet_mana_cond = mana_cond
+    m.sheet_art_slots = art_slots
+    m.sheet_bag_slots = bag_slots
+}
+
+gui_set_artifice_report :: proc(state: ^Gui_State, has: bool, prob: f32, outcome: u8) {
+    state.model.artifice_has_rep = has
+    state.model.artifice_prob    = prob
+    state.model.artifice_outcome = outcome
+}
+
+gui_set_exercise :: proc(state: ^Gui_State, active: bool, kind: u8, fatigue: f32) {
+    state.model.exercise_active  = active
+    state.model.exercise_kind    = kind
+    state.model.exercise_fatigue = fatigue
+}
+
+
 op_slot_at :: proc "contextless" (w: ^Widget, rect: [4]f32, px, py: f32) -> int {
     cols := max(u16(1), w.cols)
     for i in 0 ..< int(w.slot_count) {
@@ -181,109 +748,6 @@ op_slot_at :: proc "contextless" (w: ^Widget, rect: [4]f32, px, py: f32) -> int 
         if op_point_in_rect(px, py, sr) do return slot_idx
     }
     return -1
-}
-
-op_hit_test :: proc(state: ^Gui_State, sw, sh, px, py: f32) -> (widget_idx: int, slot_idx: int) {
-    for i := len(state.widgets) - 1; i >= 0; i -= 1 {
-        w := &state.widgets[i]
-        if !op_is_widget_visible(w, &state.model) do continue
-        rect := op_resolve_rect(w, sw, sh)
-        if !op_point_in_rect(px, py, rect) do continue
-
-        if w.kind == .Slot_Grid {
-            s := op_slot_at(w, rect, px, py)
-            if s >= 0 do return i, s
-        } else if w.kind == .Button || w.kind == .Panel {
-            return i, -1
-        }
-    }
-    return -1, -1
-}
-
-op_process_input :: proc(state: ^Gui_State, sw, sh: f32, inp: Gui_Input) {
-    clear(&state.events)
-
-    // Скролл колеса переключает слот хотбара, когда меню не открыто
-    if !state.model.menu_open && inp.scroll_y != 0 {
-        dir := -1 if inp.scroll_y > 0 else 1
-        next := (int(state.model.selected_slot) + dir + INVENTORY_HOTBAR_SLOTS) % INVENTORY_HOTBAR_SLOTS
-        state.model.selected_slot = u8(next)
-        append(&state.events, Gui_Event{
-            kind     = .Select_Hotbar_Slot,
-            src_slot = u16(next),
-        })
-    }
-
-    if !inp.cursor_active {
-        state.hovered_idx  = -1
-        state.pressed_idx  = -1
-        state.hovered_slot = -1
-        return
-    }
-
-    hit_w, hit_s := op_hit_test(state, sw, sh, inp.cursor_x, inp.cursor_y)
-    state.hovered_idx  = hit_w
-    state.hovered_slot = hit_s
-
-    if inp.left_pressed {
-        state.pressed_idx = hit_w
-
-        if hit_s >= 0 {
-            if state.model.inventory_open {
-                if state.held_slot < 0 {
-                    if state.model.slots[hit_s].item_id != 0 {
-                        state.held_slot = hit_s
-                    } else if hit_s < INVENTORY_HOTBAR_SLOTS {
-                        state.model.selected_slot = u8(hit_s)
-                        append(&state.events, Gui_Event{kind = .Select_Hotbar_Slot, src_slot = u16(hit_s)})
-                    }
-                } else {
-                    if state.held_slot != hit_s {
-                        append(&state.events, Gui_Event{
-                            kind     = .Inventory_Swap_Or_Merge,
-                            src_slot = u16(state.held_slot),
-                            dst_slot = u16(hit_s),
-                        })
-                    }
-                    state.held_slot = -1
-                }
-            } else if hit_s < INVENTORY_HOTBAR_SLOTS {
-                state.model.selected_slot = u8(hit_s)
-                append(&state.events, Gui_Event{kind = .Select_Hotbar_Slot, src_slot = u16(hit_s)})
-            }
-        } else if hit_w >= 0 && state.widgets[hit_w].kind == .Button {
-            w := &state.widgets[hit_w]
-            append(&state.events, Gui_Event{
-                kind   = .Button_Click,
-                action = w.action,
-            })
-        } else if state.held_slot >= 0 && hit_w < 0 {
-        // Клик мимо панели инвентаря с выбранным предметом -> выбросить
-            append(&state.events, Gui_Event{
-                kind     = .Inventory_Drop,
-                src_slot = u16(state.held_slot),
-                count    = 0,
-            })
-            state.held_slot = -1
-        }
-    }
-
-    if inp.right_pressed && hit_s >= 0 && state.model.inventory_open {
-        if state.held_slot >= 0 && state.held_slot != hit_s {
-            append(&state.events, Gui_Event{
-                kind     = .Inventory_Split_Half,
-                src_slot = u16(state.held_slot),
-                dst_slot = u16(hit_s),
-            })
-            state.held_slot = -1
-        } else if state.held_slot < 0 && state.model.slots[hit_s].count >= 2 {
-            state.held_slot = hit_s
-        }
-    }
-
-    if !inp.left_down {
-        state.pressed_idx = -1
-    }
 }
 
 // --- Генерация render.Gui_Command ---
@@ -444,7 +908,7 @@ av: fs.AlignVertical   = .MIDDLE,
 op_apply_default_events :: proc(state: ^Gui_State, inp: ^input.Input_State) {
     for ev in state.events {
         switch ev.kind {
-        case .None, .Select_Hotbar_Slot:
+        case .None, .Select_Hotbar_Slot,.Artifice_Preview, .Artifice_Craft:
         case .Button_Click:
             op_dispatch_action(state, ev.action)
         case .Inventory_Swap_Or_Merge:
@@ -470,30 +934,38 @@ op_apply_default_events :: proc(state: ^Gui_State, inp: ^input.Input_State) {
             }
         case .Inventory_Drop:
             state.model.slots[ev.src_slot] = {}
+        case .Chest_Close:
+            state.model.chest_open       = false
+            state.model.chest_slot_count = 0
+            state.held_chest_slot        = -1
+        case .Chest_Transfer:
+            c_idx := int(ev.src_slot)
+            p_idx := int(ev.dst_slot)
+            to_player := ev.count > 0
+            if c_idx >= 0 && c_idx < int(state.model.chest_slot_count) && p_idx >= 0 && p_idx < int(state.model.slot_count) {
+                c_ptr := &state.model.chest_slots[c_idx]
+                p_ptr := &state.model.slots[p_idx]
+                src := c_ptr if to_player else p_ptr
+                dst := p_ptr if to_player else c_ptr
+                if src.item_id != 0 && src.count > 0 {
+                    if dst.item_id == 0 || dst.count == 0 {
+                        dst^ = src^
+                        src^ = {}
+                    } else if dst.item_id == src.item_id && dst.durability == src.durability && dst.meta == src.meta && src.meta == 0 {
+                        space := u16(64) - min(u16(64), dst.count)
+                        moved := min(space, src.count)
+                        dst.count += moved
+                        src.count -= moved
+                        if src.count == 0 do src^ = {}
+                    } else {
+                        src^, dst^ = dst^, src^
+                    }
+                }
+            }
         }
     }
 }
 
-op_emit_all_commands :: proc(state: ^Gui_State, screen_w, screen_h: f32, inp: Gui_Input) {
-    clear(&state.commands)
-    for i in 0 ..< len(state.widgets) {
-        op_emit_widget(state, i, screen_w, screen_h)
-    }
-
-    if inp.cursor_active && state.held_slot >= 0 && state.held_slot < INVENTORY_TOTAL_SLOTS {
-        item := state.model.slots[state.held_slot]
-        if item.item_id != 0 && item.count > 0 {
-            op_push_rect_scaled(
-            state,
-            {inp.cursor_x - 18, inp.cursor_y - 18, 36, 36},
-            {1, 1, 1, 0.95},
-            u32(item.item_id) * 6,
-            )
-        }
-    }
-
-    op_emit_debug_overlay(state, screen_w)
-}
 
 op_push_rect :: proc(
 cmds: ^[dynamic]render.Gui_Command,
@@ -519,8 +991,13 @@ op_push_border :: proc(cmds: ^[dynamic]render.Gui_Command, r, color: [4]f32, t: 
 }
 
 op_emit_widget :: proc(state: ^Gui_State, idx: int, sw, sh: f32) {
+
     w := &state.widgets[idx]
     if !op_is_widget_visible(w, &state.model) do return
+
+    if state.model.inventory_open && state.model.ext_count > 0 && w.visible_when == .Inventory_Open && w.kind == .Slot_Grid {
+        return
+    }
 
     rect := op_resolve_rect(w, sw, sh)
 
@@ -590,10 +1067,13 @@ op_emit_widget :: proc(state: ^Gui_State, idx: int, sw, sh: f32) {
         op_push_rect_scaled(state, {cx - thick * 0.5, cy - half_len, thick, w.bounds[2]}, w.color)
 
     case .Slot_Grid:
-        cols := max(u16(1), w.cols)
-        for i in 0 ..< int(w.slot_count) {
-            slot_idx := int(w.start_slot) + i
-            if slot_idx >= INVENTORY_TOTAL_SLOTS do break
+    cols := max(u16(1), w.cols)
+    hot, has_hot := op_find_ext_by_kind(&state.model, EXT_KIND_HOTBAR)
+    base_slot := int(hot.slot_offset) if (has_hot && w.visible_when == .Hud) else int(w.start_slot)
+    draw_cnt  := min(int(w.slot_count), int(hot.slot_count)) if (has_hot && w.visible_when == .Hud) else int(w.slot_count)
+    for i in 0 ..< draw_cnt {
+            slot_idx := base_slot + i
+            if slot_idx >= GUI_MAX_SLOTS do break
 
             col := f32(i % int(cols))
             row := f32(i / int(cols))
@@ -612,7 +1092,7 @@ op_emit_widget :: proc(state: ^Gui_State, idx: int, sw, sh: f32) {
 
             if state.held_slot == slot_idx {
                 op_push_border_scaled(state, sr, {1.0, 0.85, 0.2, 1.0}, 2.5)
-            } else if slot_idx == int(state.model.selected_slot) {
+            }  else if slot_idx == int(state.model.selected_flat) {
                 op_push_border_scaled(state, sr, w.slot_selected_color, 2.5)
             } else {
                 op_push_border_scaled(state, sr, w.border_color, w.border_width)
@@ -663,6 +1143,13 @@ gui_debug_right :: proc(state: ^Gui_State, line: string) {
         state.debug_dirty = true
     }
 }
+
+
+gui_set_target_rect :: proc(state: ^Gui_State, active: bool, rect: [4]f32 = {}) {
+    state.model.target_active = active
+    state.model.target_rect   = rect
+}
+
 
 op_push_text_boxed_phys :: proc(
 state: ^Gui_State,
@@ -866,7 +1353,12 @@ gui_set_inventory :: proc(state: ^Gui_State, selected: u8, slots: []Slot_Data) {
 
 gui_set_inventory_open :: proc(state: ^Gui_State, open: bool) {
     state.model.inventory_open = open
-    if !open do state.held_slot = -1
+    if !open && state.model.chest_open {
+        state.model.chest_open       = false
+        state.model.chest_slot_count = 0
+        state.held_chest_slot        = -1
+        append(&state.events, Gui_Event{kind = .Chest_Close})
+    }
 }
 
 gui_set_menu_open :: proc(state: ^Gui_State, open: bool) {
